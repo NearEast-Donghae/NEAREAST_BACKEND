@@ -1610,6 +1610,52 @@ def testPlanDateMustBeTheDateTheUserNamed(context):
     assert "jobId" in runTool(context, "propose_plan", right)
 
 
+def testReopenedConversationReturnsItsCollectedPhotosAndTheTurnStillRunning(client, catalog):
+    catalog.state.agentClient = ScriptedClient("담아 둔 사진을 기억해 둘게요.")
+    credentials = register(client)
+    conversationId = startConversation(client, credentials)
+    path = f"/api/v1/conversations/{conversationId}"
+
+    def reopened():
+        detail = client.get(path, headers=credentials).json()
+        return detail["tripPhotoIds"], detail["activeTurnId"]
+
+    assert reopened() == ([], None)
+    say(
+        client,
+        credentials,
+        conversationId,
+        "기억해 줘",
+        "r1",
+        tripPhotoIds=["harbor-dawn", "ghost"],
+    )
+    assert reopened() == (["harbor-dawn"], None)
+    with catalog.state.sessionFactory() as session:
+        running = AiJob(
+            userId=session.scalar(select(User)).id,
+            kind=TURN_KIND,
+            requestKey="still-answering",
+            status="running",
+            leaseUntil=utcNow() + timedelta(seconds=60),
+            input={"conversationId": conversationId, "messageId": "m", "content": "앞선 말"},
+        )
+        session.add(running)
+        session.flush()
+        conversation = session.get(Conversation, conversationId)
+        conversation.agentState = {**conversation.agentState, "activeTurnId": running.id}
+        session.commit()
+        runningId = running.id
+    assert reopened() == (["harbor-dawn"], runningId)
+    # A turn whose process died is not offered for resuming.
+    with catalog.state.sessionFactory() as session:
+        session.get(AiJob, runningId).leaseUntil = utcNow() - timedelta(seconds=1)
+        session.commit()
+    assert reopened() == (["harbor-dawn"], None)
+    listed = client.get("/api/v1/conversations", headers=credentials).json()["items"]
+    assert "tripPhotoIds" not in listed[0] and "agentState" not in listed[0]
+    assert client.get(path, headers=register(client, "other@example.com")).status_code == 404
+
+
 def testConversationIsNamedAfterItsFirstMessage(client, catalog):
     catalog.state.agentClient = ScriptedClient("하나", "둘")
     credentials = register(client)

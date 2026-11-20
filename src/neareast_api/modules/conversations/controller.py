@@ -2,10 +2,16 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from neareast_api.api.dto import ConversationResponse, MessageResponse, Page
+from neareast_api.api.dto import (
+    ConversationDetailResponse,
+    ConversationResponse,
+    MessageResponse,
+    Page,
+)
 from neareast_api.core.dependencies import DatabaseSession, currentUser
 from neareast_api.core.repository import record, requireOwner
 from neareast_api.db.entities import Conversation, Message, User
+from neareast_api.modules.agent.service import resumeState
 from neareast_api.modules.conversations import service
 from neareast_api.modules.conversations.dto import ConversationInput, MessageInput, ResponseInput
 from neareast_api.modules.plans.service import validateConditions
@@ -51,11 +57,12 @@ def createConversation(
     return record(conversation)
 
 
-@router.get("/{conversationId}", response_model=ConversationResponse)
+@router.get("/{conversationId}", response_model=ConversationDetailResponse)
 def getConversation(
     conversationId: str, user: User = Depends(currentUser), session: Session = DatabaseSession
 ):
-    return record(requireOwner(session, Conversation, conversationId, user.id))
+    conversation = requireOwner(session, Conversation, conversationId, user.id)
+    return {**record(conversation), **resumeState(session, conversation)}
 
 
 @router.put("/{conversationId}", response_model=ConversationResponse)

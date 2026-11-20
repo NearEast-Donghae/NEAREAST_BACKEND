@@ -137,6 +137,12 @@ class ConversationResponse(OutputDto):
     updatedAt: datetime
 
 
+class ConversationDetailResponse(ConversationResponse):
+    # What a screen needs to reopen the conversation where it was left.
+    tripPhotoIds: list[str]
+    activeTurnId: str | None
+
+
 class CitationResponse(OutputDto):
     sourceId: str
     title: str
