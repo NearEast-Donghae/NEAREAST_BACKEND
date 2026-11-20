@@ -65,6 +65,25 @@ Neary 일정의 이동 방법은 자차(`car`)·대중교통(`public_transit`)·
 docker compose exec backend python scripts/eval_agent.py   # 실제 모델로 도구 선택 정확도 측정
 ```
 
+### 사진 장면 분석 (검토 후 반영)
+
+공개 사진을 비전 모델로 보고 설명·시간대·계절·날씨·요소·분위기를 뽑는다. 결과는 검토 시트(`data/photos/ai_tags_review.csv`)로만 나가고, DB에는 사람이 `accepted`에 표시한 줄만 들어간다.
+
+```bash
+docker compose exec backend python scripts/analyze_photos.py --limit 30   # 먼저 30장
+docker compose exec backend python scripts/analyze_photos.py              # 나머지 전부
+# data/photos/ai_tags_review.csv를 열어 accepted 열에 y(반영) 또는 n(거절)을 적는다
+docker compose exec backend python scripts/apply_ai_tags.py --dry-run     # 건수와 오류만 확인
+docker compose exec backend python scripts/apply_ai_tags.py               # 반영하고 승인율 출력
+```
+
+- 모델에는 EXIF를 지운 768px 사본만 `detail: "low"`로 보낸다. 제목·장소·촬영 정보는 보내지 않는다.
+- 시간대는 `새벽·아침·낮·골든아워·블루아워·밤·불명`, 계절은 `봄·여름·가을·겨울·불명`, 날씨는 `맑음·구름·흐림·비·눈·안개·불명`으로 고정이고 각각 confidence가 붙는다.
+- EXIF 촬영 시각이 있는 사진은 그 시각의 해 높이로 계산한 시간대와 촬영 월의 계절을 쓴다(`timeOfDaySource`, `seasonSource`가 `exif`). 모델 답은 `aiTimeOfDay`, `aiSeason` 열에 따로 남는다. 촬영 월만 기록된 사진은 계절만 기록값을 쓴다(`recorded_date`).
+- 이미 시트에 있는 사진은 다시 분석하지 않으므로 표시해 둔 줄이 유지된다. 다시 분석하려면 `--force`.
+- 시트의 값은 검토하면서 고쳐도 된다. 목록에 없는 값이 있는 줄은 반영하지 않고 오류로 알려 준다.
+- 반영하면 `photos.aiMetadata.scene`에 저장하고, 기존 태그에 대응하는 값만 `photo_tags`에 추가한다(provenance `ai_scene_reviewed`). 이미 있는 태그는 바꾸지 않는다.
+
 ## 구성
 
 ```text

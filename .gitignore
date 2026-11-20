@@ -23,3 +23,5 @@ storage/
 Thumbs.db
 .aws/
 .codex/
+# 사진 장면 분석 검토 시트: 사람이 표시하는 작업 파일이라 저장소에 넣지 않는다.
+data/photos/ai_tags_review.csv
