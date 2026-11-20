@@ -1,7 +1,7 @@
 import json
 import logging
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -531,3 +531,118 @@ def testPlannerTriesOneOrderAtATimeAndStopsAtTheFirstThatFits():
     # Two stops and the return: three routes, all by car, none for the order that was not used.
     assert provider.modes == ["car"] * 3
     assert {leg["mode"] for leg in result["legs"]} == {"car"}
+
+
+def plannedStop(place):
+    return {
+        **place,
+        "required": False,
+        "sources": [],
+        "coordinateStatus": "approximate",
+        "accessStatus": "unknown",
+    }
+
+
+def plannedSpot(place, lightBand="any", stayMinutes=60):
+    intent = SpotIntent(
+        placeId=place["placeId"],
+        dayIndex=0,
+        stayMinutes=stayMinutes,
+        lightBand=lightBand,
+        reason=place["name"],
+    )
+    return intent, plannedStop(place)
+
+
+class TenMinuteDrives:
+    def __init__(self):
+        self.calls = 0
+
+    def findRoute(self, origin, destination, departureAt, mode):
+        self.calls += 1
+        return {
+            "durationSeconds": 600,
+            "distanceMeters": 3000,
+            "walkingSeconds": 0,
+            "geometry": None,
+        }
+
+
+def tomorrowAt(hour, minute=0):
+    day = utcNow().astimezone(KST) + timedelta(days=1)
+    return day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def clockTimes(items, *fields):
+    return [
+        tuple(datetime.fromisoformat(item[field]).strftime("%H:%M") for field in fields)
+        for item in items
+    ]
+
+
+def testVisitOrderIsTheShortestWayThroughUnlessAStopFollowsTheLight():
+    harbor = plannedStop(HARBOR)
+
+    def placeIds(order):
+        return [candidate["placeId"] for _intent, candidate in order]
+
+    # Alley, then inland to the valley, then back up to the lighthouse beside the alley.
+    wandering = [plannedSpot(ALLEY), plannedSpot(VALLEY), plannedSpot(LIGHTHOUSE)]
+    natural = placeIds(candidateOrders(wandering, harbor, harbor)[0])
+    assert abs(natural.index("alley") - natural.index("lighthouse")) == 1
+    # The same order is kept when the lighthouse is wanted at dusk: the light decides.
+    atDusk = [plannedSpot(ALLEY), plannedSpot(VALLEY), plannedSpot(LIGHTHOUSE, "evening_golden")]
+    assert placeIds(candidateOrders(atDusk, harbor, harbor)[0]) == ["alley", "valley", "lighthouse"]
+
+
+def testMealHoursAreLeftFreeBetweenStops():
+    routes = TenMinuteDrives()
+    spots = [plannedSpot(ALLEY), plannedSpot(LIGHTHOUSE), plannedSpot(VALLEY)]
+    harbor = plannedStop(HARBOR)
+    order = [
+        candidate["placeId"] for _intent, candidate in candidateOrders(spots, harbor, harbor)[0]
+    ]
+    day = scheduleDay(spots, harbor, harbor, tomorrowAt(10), tomorrowAt(21), "car", None, routes)
+    assert day["feasible"] and day["mealBreaksOmitted"] is False
+    # 10:00 start; the second stop ends at 12:50, inside the lunch hours, so lunch follows it.
+    assert clockTimes(day["stops"], "arrivalAt", "departureAt") == [
+        ("10:25", "11:25"),
+        ("11:50", "12:50"),
+        ("14:15", "15:15"),
+    ]
+    lunch = day["breaks"][0]
+    assert clockTimes(day["breaks"], "startsAt", "endsAt") == [("12:50", "13:50")]
+    assert (lunch["kind"], lunch["meal"], lunch["label"]) == ("meal", "lunch", "점심 식사")
+    assert lunch["afterPlaceId"] == order[1] and "식당은 정하지 않았" in lunch["note"]
+    # Travel resumes after the meal.
+    assert clockTimes(day["legs"], "departureAt")[2] == ("13:50",)
+    assert routes.calls == 4
+
+    late = [plannedSpot(ALLEY, stayMinutes=150), plannedSpot(LIGHTHOUSE, stayMinutes=120)]
+    evening = scheduleDay(
+        late, harbor, harbor, tomorrowAt(13), tomorrowAt(21), "car", None, TenMinuteDrives()
+    )
+    # Setting out at 13:00 means lunch is behind; the only break is dinner, before heading back.
+    assert [item["meal"] for item in evening["breaks"]] == ["dinner"]
+    assert clockTimes(evening["breaks"], "startsAt") == [("18:20",)]
+    assert evening["breaks"][0]["afterPlaceId"] == evening["stops"][-1]["placeId"]
+
+
+def testMealBreakIsDroppedAndReportedWhenTheDayIsTooFull():
+    spots = [plannedSpot(ALLEY), plannedSpot(LIGHTHOUSE), plannedSpot(VALLEY)]
+    harbor = plannedStop(HARBOR)
+    tight = scheduleDay(
+        spots, harbor, harbor, tomorrowAt(10), tomorrowAt(14, 40), "car", None, TenMinuteDrives()
+    )
+    assert tight["feasible"] and tight["breaks"] == [] and tight["mealBreaksOmitted"] is True
+    assert clockTimes(tight["stops"], "arrivalAt")[2] == ("13:15",)
+    impossible = scheduleDay(
+        spots, harbor, harbor, tomorrowAt(10), tomorrowAt(14), "car", None, TenMinuteDrives()
+    )
+    assert impossible["feasible"] is False
+    assert impossible["reasons"] == ["trip_end_exceeded"]
+    # A day that ends before any meal hour has nothing to omit.
+    morning = scheduleDay(
+        spots[:1], harbor, harbor, tomorrowAt(9), tomorrowAt(11), "car", None, TenMinuteDrives()
+    )
+    assert morning["breaks"] == [] and morning["mealBreaksOmitted"] is False
