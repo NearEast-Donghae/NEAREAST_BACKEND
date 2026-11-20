@@ -52,8 +52,30 @@ def routeForLeg(routes, origin, destination, departureAt, transportMode, walking
     return routes.findRoute(origin, destination, departureAt, transportMode), transportMode
 
 
+# Light that exists at one time of day only: a stop asking for it fixes its place in the day.
+TIMED_LIGHT_BANDS = {"sunrise", "morning_golden", "evening_golden", "blue_hour", "night"}
+# Meal breaks by rule: the hour is kept free, where to eat is left to the traveller.
+MEALS = [
+    ("lunch", "점심 식사", time(11, 30), time(13, 30)),
+    ("dinner", "저녁 식사", time(17, 30), time(19, 30)),
+]
+MEAL_MINUTES = 60
+# Someone who sets out at noon has eaten: no break is planned this soon after the start.
+MIN_MINUTES_BEFORE_MEAL = 90
+MEAL_NOTE = "식사 시간으로 비워 두었어요. 식당은 정하지 않았으니 근처에서 자유롭게 드세요."
+# Failures of the route provider itself; another visit order would fail the same way.
+PROVIDER_FAILURES = {
+    "route_call_budget_exhausted",
+    "transit_key_missing",
+    "tmap_key_missing",
+    "tmap_http_401",
+    "tmap_http_403",
+    "tmap_http_429",
+}
+
+
 def candidateOrders(spots, origin, destination):
-    """Up to three visit orders, best guess first, ranked by straight-line distance alone.
+    """Up to three visit orders, most natural first, ranked by straight-line distance alone.
 
     Ranking costs no provider call; routes are fetched only for an order that is actually tried.
     """
@@ -64,126 +86,183 @@ def candidateOrders(spots, origin, destination):
     ranked = sorted(permutations(spots), key=proxy)
     original = tuple(spots)
     alternatives = [order for order in ranked if order != original][:2]
-    # The model's order follows the light; it gives way only when it clearly zigzags.
-    if not alternatives or proxy(original) <= proxy(ranked[0]) * ORIGINAL_ORDER_TOLERANCE:
+    # With no stop tied to a time of day, nothing justifies passing a place and coming back:
+    # the shortest way through is the natural one. With such a stop the model's order, which
+    # follows the light, stands unless it clearly zigzags.
+    timed = any(intent.lightBand in TIMED_LIGHT_BANDS for intent, _candidate in spots)
+    tolerance = ORIGINAL_ORDER_TOLERANCE if timed else 1.0
+    if not alternatives or proxy(original) <= proxy(ranked[0]) * tolerance + 1:
         return [original, *alternatives]
     return [alternatives[0], original, *alternatives[1:]]
 
 
+def mealDue(clock, dayStart, taken):
+    """The meal whose hour has come at this moment between two places, or None."""
+    if clock - dayStart < timedelta(minutes=MIN_MINUTES_BEFORE_MEAL):
+        return None
+    local = clock.astimezone(KST).time()
+    for name, label, opens, closes in MEALS:
+        if name not in taken and opens <= local <= closes:
+            return name, label
+    return None
+
+
+def scheduleOrder(
+    order, origin, destination, startsAt, endsAt, transportMode, walkingLimit, routes, breaks
+):
+    """Times for one visit order, or AiFailure naming why it does not fit the day.
+
+    `breaks` collects the meal breaks as they are placed, so the caller knows whether a failed
+    attempt contained one; None plans the day without breaks.
+    """
+    withMeals = breaks is not None
+    breaks = breaks if withMeals else []
+    clock, previous, stops, legs = startsAt, origin, [], []
+    travelSeconds, walkSeconds, taken = 0, 0, set()
+
+    def pauseForMeal():
+        # A meal is taken where the traveller already is, before moving on.
+        nonlocal clock
+        meal = mealDue(clock, startsAt, taken) if withMeals else None
+        if meal:
+            name, label = meal
+            taken.add(name)
+            ends = clock + timedelta(minutes=MEAL_MINUTES)
+            breaks.append(
+                {
+                    "kind": "meal",
+                    "meal": name,
+                    "label": label,
+                    "startsAt": clock.isoformat(),
+                    "endsAt": ends.isoformat(),
+                    "afterPlaceId": previous["placeId"],
+                    "note": MEAL_NOTE,
+                }
+            )
+            clock = ends
+
+    for intent, candidate in order:
+        pauseForMeal()
+        route, legMode = routeForLeg(
+            routes, previous, candidate, clock, transportMode, walkingLimit
+        )
+        legArrival = clock + timedelta(seconds=route["durationSeconds"])
+        if route["walkingSeconds"] > walkingLimit:
+            raise AiFailure("walking_limit_exceeded")
+        bufferMinutes = 5 if legMode == "walk" else 10 if legMode == "public_transit" else 15
+        arrival = legArrival + timedelta(minutes=bufferMinutes)
+        lighting = lightWindows(candidate["latitude"], candidate["longitude"], startsAt.date())
+        selectedWindow = lighting["windows"].get(intent.lightBand)
+        if selectedWindow:
+            windowStart = datetime.fromisoformat(selectedWindow["startsAt"])
+            windowEnd = datetime.fromisoformat(selectedWindow["endsAt"])
+            arrival = max(arrival, windowStart)
+            minimumOverlap = min(10, intent.stayMinutes)
+            if arrival + timedelta(minutes=minimumOverlap) > windowEnd:
+                raise AiFailure("light_window_missed")
+        departure = arrival + timedelta(minutes=intent.stayMinutes)
+        if departure > endsAt:
+            raise AiFailure("trip_end_exceeded")
+        legs.append(
+            {
+                **route,
+                "originId": previous["placeId"],
+                "destinationId": candidate["placeId"],
+                "departureAt": clock.isoformat(),
+                "arrivalAt": legArrival.isoformat(),
+                "bufferMinutes": bufferMinutes,
+                "mode": legMode,
+            }
+        )
+        stops.append(
+            {
+                "placeId": candidate["placeId"],
+                "name": candidate["name"],
+                "arrivalAt": arrival.isoformat(),
+                "departureAt": departure.isoformat(),
+                "dayIndex": intent.dayIndex,
+                "isRequired": candidate["required"],
+                "reason": intent.reason,
+                "lighting": lighting,
+                "selectedLightBand": intent.lightBand,
+                "sources": candidate["sources"],
+                "coordinateStatus": candidate["coordinateStatus"],
+                "accessStatus": candidate["accessStatus"],
+            }
+        )
+        travelSeconds += route["durationSeconds"]
+        walkSeconds += route["walkingSeconds"]
+        clock, previous = departure, candidate
+    pauseForMeal()
+    lastRoute, lastMode = routeForLeg(
+        routes, previous, destination, clock, transportMode, walkingLimit
+    )
+    if lastRoute["walkingSeconds"] > walkingLimit:
+        raise AiFailure("walking_limit_exceeded")
+    lastArrival = clock + timedelta(seconds=lastRoute["durationSeconds"], minutes=10)
+    if lastArrival > endsAt:
+        raise AiFailure("return_after_trip_end")
+    legs.append(
+        {
+            **lastRoute,
+            "originId": previous["placeId"],
+            "destinationId": destination["placeId"],
+            "departureAt": clock.isoformat(),
+            "arrivalAt": (clock + timedelta(seconds=lastRoute["durationSeconds"])).isoformat(),
+            "bufferMinutes": 10,
+            "mode": lastMode,
+        }
+    )
+    return {
+        "stops": stops,
+        "legs": legs,
+        "breaks": breaks,
+        "travelSeconds": travelSeconds + lastRoute["durationSeconds"],
+        "walkingSeconds": walkSeconds + lastRoute["walkingSeconds"],
+        "endArrivalAt": lastArrival.isoformat(),
+    }
+
+
 def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, walkingLevel, routes):
     options = candidateOrders(spots, origin, destination)
-    feasible, failures, tried = [], [], 0
+    walkingLimit = walkingLimitSeconds(transportMode, walkingLevel)
+    fitted, failures, tried = None, [], 0
     for order in options:
         tried += 1
-        clock, previous, stops, legs = startsAt, origin, [], []
-        travelSeconds, walkSeconds = 0, 0
-        walkingLimit = walkingLimitSeconds(transportMode, walkingLevel)
-        try:
-            for intent, candidate in order:
-                route, legMode = routeForLeg(
-                    routes, previous, candidate, clock, transportMode, walkingLimit
+        for breaks in ([], None):
+            try:
+                fitted = scheduleOrder(
+                    order,
+                    origin,
+                    destination,
+                    startsAt,
+                    endsAt,
+                    transportMode,
+                    walkingLimit,
+                    routes,
+                    breaks,
                 )
-                legArrival = clock + timedelta(seconds=route["durationSeconds"])
-                if route["walkingSeconds"] > walkingLimit:
-                    raise AiFailure("walking_limit_exceeded")
-                bufferMinutes = 5 if legMode == "walk" else 10 if legMode == "public_transit" else 15
-                arrival = legArrival + timedelta(minutes=bufferMinutes)
-                lighting = lightWindows(
-                    candidate["latitude"], candidate["longitude"], startsAt.date()
-                )
-                selectedWindow = lighting["windows"].get(intent.lightBand)
-                if selectedWindow:
-                    windowStart = datetime.fromisoformat(selectedWindow["startsAt"])
-                    windowEnd = datetime.fromisoformat(selectedWindow["endsAt"])
-                    arrival = max(arrival, windowStart)
-                    minimumOverlap = min(10, intent.stayMinutes)
-                    if arrival + timedelta(minutes=minimumOverlap) > windowEnd:
-                        raise AiFailure("light_window_missed")
-                departure = arrival + timedelta(minutes=intent.stayMinutes)
-                if departure > endsAt:
-                    raise AiFailure("trip_end_exceeded")
-                legs.append(
-                    {
-                        **route,
-                        "originId": previous["placeId"],
-                        "destinationId": candidate["placeId"],
-                        "departureAt": clock.isoformat(),
-                        "arrivalAt": legArrival.isoformat(),
-                        "bufferMinutes": bufferMinutes,
-                        "mode": legMode,
-                    }
-                )
-                stops.append(
-                    {
-                        "placeId": candidate["placeId"],
-                        "name": candidate["name"],
-                        "arrivalAt": arrival.isoformat(),
-                        "departureAt": departure.isoformat(),
-                        "dayIndex": intent.dayIndex,
-                        "isRequired": candidate["required"],
-                        "reason": intent.reason,
-                        "lighting": lighting,
-                        "selectedLightBand": intent.lightBand,
-                        "sources": candidate["sources"],
-                        "coordinateStatus": candidate["coordinateStatus"],
-                        "accessStatus": candidate["accessStatus"],
-                    }
-                )
-                travelSeconds += route["durationSeconds"]
-                walkSeconds += route["walkingSeconds"]
-                clock, previous = departure, candidate
-            lastRoute, lastMode = routeForLeg(
-                routes, previous, destination, clock, transportMode, walkingLimit
-            )
-            if lastRoute["walkingSeconds"] > walkingLimit:
-                raise AiFailure("walking_limit_exceeded")
-            lastArrival = clock + timedelta(seconds=lastRoute["durationSeconds"], minutes=10)
-            if lastArrival > endsAt:
-                raise AiFailure("return_after_trip_end")
-            legs.append(
-                {
-                    **lastRoute,
-                    "originId": previous["placeId"],
-                    "destinationId": destination["placeId"],
-                    "departureAt": clock.isoformat(),
-                    "arrivalAt": (
-                        clock + timedelta(seconds=lastRoute["durationSeconds"])
-                    ).isoformat(),
-                    "bufferMinutes": 10,
-                    "mode": lastMode,
-                }
-            )
-            feasible.append(
-                {
-                    "stops": stops,
-                    "legs": legs,
-                    "travelSeconds": travelSeconds + lastRoute["durationSeconds"],
-                    "walkingSeconds": walkSeconds + lastRoute["walkingSeconds"],
-                    "endArrivalAt": lastArrival.isoformat(),
-                }
-            )
-            # The first order that fits the day is used; further orders would only spend calls.
+            except AiFailure as error:
+                if error.code in PROVIDER_FAILURES:
+                    raise
+                failures.append(error.code)
+                if breaks:
+                    # The day was too full with a meal break in it: once more without one.
+                    continue
+                break
+            fitted["mealBreaksOmitted"] = breaks is None
             break
-        except AiFailure as error:
-            if error.code in {
-                "route_call_budget_exhausted",
-                "transit_key_missing",
-                "tmap_key_missing",
-                "tmap_http_401",
-                "tmap_http_403",
-                "tmap_http_429",
-            }:
-                raise
-            failures.append(error.code)
-    if not feasible:
+        # The first order that fits the day is used; further orders would only spend calls.
+        if fitted:
+            break
+    if not fitted:
         return {
             "feasible": False,
             "reasons": sorted(set(failures)),
             "alternativesChecked": tried,
         }
-    best = min(feasible, key=lambda result: (result["travelSeconds"], result["walkingSeconds"]))
     return {
-        **best,
+        **fitted,
         "feasible": True,
         "alternativesChecked": tried,
         "optimizationScope": "LLM-selected stops; visit orders ranked by straight-line distance, routed one at a time until one fits",
