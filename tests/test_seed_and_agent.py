@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 
 from neareast_api.core.config import Settings
 from neareast_api.core.storage import MediaStorage
-from neareast_api.db.entities import Photo, User
+from neareast_api.db.entities import Photo, Place, User
 from neareast_api.db.seed import importSeed, readSeed
 from neareast_api.modules.agent.ports import AgentResult
 
@@ -29,6 +29,18 @@ def testSeedRepeatDoesNotResetUsersOrEditorialChanges(app, tmp_path):
         assert session.scalar(select(func.count()).select_from(Photo)) == expectedPhotos
         assert session.scalar(select(func.count()).select_from(User)) == 0
         assert session.get(Photo, "3544318").cameraLatitude is None
+        # The three stations carry the coordinates the team gave, so routes can start there.
+        stations = {
+            placeId: session.get(Place, placeId)
+            for placeId in ("station_mangsang", "station_mukho", "station_chuam")
+        }
+        assert (stations["station_mangsang"].latitude, stations["station_mangsang"].longitude) == (
+            37.5873815437722,
+            129.097276846293,
+        )
+        assert round(stations["station_mukho"].latitude, 6) == 37.546824
+        assert round(stations["station_chuam"].longitude, 6) == 129.157247
+        assert {station.coordinateStatus for station in stations.values()} == {"verified"}
     payload, _ = readSeed(seedPath)
     imageKeys = {
         photo["storageKey"] for photo in payload["tables"]["photos"] if photo.get("storageKey")
