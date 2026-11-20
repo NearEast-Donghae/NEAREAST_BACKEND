@@ -86,6 +86,8 @@ def createApp(settings=None, databaseEngine=None, travelAgent=None):
     def capabilities():
         return {
             "agentConfigured": not isinstance(app.state.travelAgent, UnconfiguredAgent),
+            # Neary chat turns (POST /conversations/{id}/turns) need the same key as planning.
+            "nearyConfigured": bool(settings.openaiApiKey.get_secret_value()),
             "photoAnalysisConfigured": bool(settings.openaiApiKey.get_secret_value()),
             "planningConfigured": bool(settings.openaiApiKey.get_secret_value()),
             "routeProviderConfigured": bool(settings.tmapApiKey.get_secret_value()),

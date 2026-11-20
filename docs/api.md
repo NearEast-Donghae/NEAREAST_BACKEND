@@ -36,6 +36,7 @@
 | 유효한 행사 | GET /events |
 | 외부 기능 연결 상태 | GET /capabilities |
 | 경로 미리보기 | POST /routes `{placeIds, mode, optimize, departureAt}` (mode: walk·car·public_transit, TMAP 경로, 실패 구간은 직선거리로 표시) |
+| Neary 대화 | POST /conversations/{id}/turns `{clientRequestId, content, tripPhotoIds?}` → 202, GET /conversations/{id}/turns/{turnId} ([계약](agent.md)) |
 
 ## 프론트 연결 규칙
 

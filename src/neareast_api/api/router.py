@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from neareast_api.modules.agent.controller import router as agentRouter
 from neareast_api.modules.auth.controller import router as authRouter
 from neareast_api.modules.catalog.controller import router as catalogRouter
 from neareast_api.modules.conversations.controller import router as conversationsRouter
@@ -18,6 +19,7 @@ def buildApiRouter():
         preferencesRouter,
         libraryRouter,
         conversationsRouter,
+        agentRouter,
         plansRouter,
         enrichmentRouter,
         planningRouter,

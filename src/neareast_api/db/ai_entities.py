@@ -30,7 +30,7 @@ class AiJob(Base):
     confirmedPlanId = Column(ForeignKey("travel_plans.id", ondelete="SET NULL"))
     __table_args__ = (
         UniqueConstraint("kind", "requestKey"),
-        CheckConstraint("kind IN ('photo_metadata','travel_plan')", name="kind"),
+        CheckConstraint("kind IN ('photo_metadata','travel_plan','agent_turn')", name="kind"),
         CheckConstraint("status IN ('queued','running','completed','failed')", name="status"),
     )
 

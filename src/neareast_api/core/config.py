@@ -28,6 +28,10 @@ class Settings(BaseModel):
     aiModel: str = "gpt-4.1-mini"
     aiTimeoutSeconds: int = Field(default=60, ge=5, le=120)
     photoAnalysisEnabled: bool = False
+    # Chat model; empty means the same model as aiModel.
+    agentModel: str = ""
+    agentTurnsPerMinute: int = Field(default=10, ge=1, le=120)
+    agentTurnsPerDay: int = Field(default=300, ge=1, le=10000)
     tmapApiKey: SecretStr = SecretStr("")
     tmapTransitApiKey: SecretStr = SecretStr("")
     maxRouteCalls: int = Field(default=30, ge=1, le=100)

@@ -9,7 +9,7 @@ from neareast_api.core.llm import AiFailure
 from neareast_api.core.repository import requireOwner
 from neareast_api.db.ai_entities import AiJob
 from neareast_api.db.base import asUtc, utcNow
-from neareast_api.db.entities import PlanLeg, TravelPlan, User
+from neareast_api.db.entities import Conversation, PlanLeg, TravelPlan, User
 from neareast_api.modules.planning.dto import candidateIntentModel
 from neareast_api.modules.planning.lighting import KST, lightWindows
 from neareast_api.modules.planning.repository import (
@@ -307,6 +307,14 @@ def confirmProposal(session, user, jobId, payload):
         values["expectedRevision"] = result["baseRevision"]
         saved = savePlan(session, user, PlanReplacement.model_validate(values), basePlanId)
     else:
+        conversationId = job.input.get("conversationId")
+        # The chat may have been deleted since; the plan is saved either way.
+        if conversationId and session.scalar(
+            select(Conversation.id).where(
+                Conversation.id == conversationId, Conversation.userId == user.id
+            )
+        ):
+            values["conversationId"] = conversationId
         saved = savePlan(session, user, PlanInput.model_validate(values))
     plan = session.get(TravelPlan, saved["id"])
     plan.explanation = result["explanation"]

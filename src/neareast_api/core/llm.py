@@ -88,3 +88,112 @@ class OpenAiClient:
             raise AiFailure("openai_schema_validation_failed") from None
         except (httpx.HTTPError, ValueError):
             raise AiFailure("openai_response_or_connection_error") from None
+
+    def converse(self, instructions, transcript, tools, replyModel, timeoutSeconds=None, model=None):
+        """One model step of a tool-using conversation.
+
+        The transcript is provider-neutral: user and assistant texts, assistant tool calls and
+        tool results. The model answers either with tool calls or with a final replyModel.
+        """
+        key = self.settings.openaiApiKey.get_secret_value()
+        if not key:
+            raise AiFailure("openai_key_missing")
+        items = []
+        for entry in transcript:
+            if entry["role"] == "tool":
+                items.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": entry["toolCallId"],
+                        "output": entry["content"],
+                    }
+                )
+            elif entry.get("toolCalls"):
+                items.extend(
+                    {
+                        "type": "function_call",
+                        "call_id": call["id"],
+                        "name": call["name"],
+                        "arguments": json.dumps(call["arguments"], ensure_ascii=False),
+                    }
+                    for call in entry["toolCalls"]
+                )
+            else:
+                kind = "output_text" if entry["role"] == "assistant" else "input_text"
+                items.append(
+                    {"role": entry["role"], "content": [{"type": kind, "text": entry["content"]}]}
+                )
+        try:
+            response = httpx.post(
+                "https://api.openai.com/v1/responses",
+                headers={"Authorization": "Bearer " + key},
+                json={
+                    "model": model or self.settings.aiModel,
+                    "store": False,
+                    "instructions": instructions,
+                    "input": items,
+                    "tools": [
+                        {
+                            "type": "function",
+                            "name": tool["name"],
+                            "description": tool["description"],
+                            "parameters": tool["parameters"],
+                            "strict": True,
+                        }
+                        for tool in tools
+                    ],
+                    "parallel_tool_calls": True,
+                    "max_output_tokens": 1500,
+                    "text": {
+                        "format": {
+                            "type": "json_schema",
+                            "name": replyModel.__name__,
+                            "strict": True,
+                            "schema": strictSchema(replyModel),
+                        }
+                    },
+                },
+                timeout=timeoutSeconds or self.settings.aiTimeoutSeconds,
+            )
+            if response.status_code == 429:
+                raise AiFailure("openai_quota_or_rate_limit")
+            if response.status_code >= 400:
+                raise AiFailure(f"openai_http_{response.status_code}")
+            payload = response.json()
+            if payload.get("status") != "completed":
+                reason = (payload.get("incomplete_details") or {}).get("reason")
+                if reason in {"max_output_tokens", "content_filter"}:
+                    raise AiFailure("openai_" + reason)
+                raise AiFailure("openai_incomplete_response")
+            toolCalls, texts = [], []
+            for item in payload.get("output", []):
+                if item.get("type") == "function_call":
+                    arguments = json.loads(item.get("arguments") or "{}")
+                    if not isinstance(arguments, dict):
+                        raise AiFailure("openai_schema_validation_failed")
+                    toolCalls.append(
+                        {"id": item["call_id"], "name": item["name"], "arguments": arguments}
+                    )
+                for part in item.get("content") or []:
+                    if part.get("type") == "refusal":
+                        raise AiFailure("openai_refusal")
+                    if part.get("type") == "output_text":
+                        texts.append(part.get("text", ""))
+            usage = payload.get("usage") or {}
+            reply = None
+            if not toolCalls:
+                reply = replyModel.model_validate_json("".join(texts))
+            return {
+                "toolCalls": toolCalls,
+                "reply": reply,
+                "usage": {
+                    "inputTokens": int(usage.get("input_tokens") or 0),
+                    "outputTokens": int(usage.get("output_tokens") or 0),
+                },
+            }
+        except httpx.TimeoutException:
+            raise AiFailure("openai_timeout") from None
+        except ValidationError:
+            raise AiFailure("openai_schema_validation_failed") from None
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            raise AiFailure("openai_response_or_connection_error") from None
