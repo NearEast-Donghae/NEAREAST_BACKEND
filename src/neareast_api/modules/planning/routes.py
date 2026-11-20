@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import math
 from datetime import timedelta
 from urllib.parse import quote
@@ -11,6 +12,22 @@ from neareast_api.core.repository import insertOnce
 from neareast_api.db.ai_entities import RouteCache
 from neareast_api.db.base import asUtc, utcNow
 from neareast_api.modules.planning.lighting import KST
+
+logger = logging.getLogger(__name__)
+
+# A walking path between two fixed points does not change with the clock, so it is kept.
+CACHE_LIFETIMES = {
+    "walk": timedelta(days=365),
+    "car": timedelta(hours=24),
+    "public_transit": timedelta(hours=6),
+}
+NO_ROUTE_LIFETIME = timedelta(hours=24)
+TRANSIT_BUCKET_MINUTES = 10
+REQUEST_TIMEOUT_SECONDS = 8
+# After a key or quota rejection every further call would fail the same way.
+BLOCK_SECONDS = 300
+BLOCKING_STATUSES = {401, 403, 429}
+blockedUntil = {}
 
 
 def checkedNumber(value):
@@ -116,11 +133,63 @@ def parseRoad(payload, mode):
     }
 
 
+def providerErrorCode(response):
+    # TMAP explains a rejected request as {"error": {"code": "3102", ...}}.
+    try:
+        code = str(response.json().get("error", {}).get("code", ""))
+    except (ValueError, AttributeError):
+        code = ""
+    return code if code.isalnum() and len(code) <= 12 else ""
+
+
+def cacheId(origin, destination, mode, departureAt):
+    keyPayload = [
+        origin["placeId"],
+        origin["latitude"],
+        origin["longitude"],
+        destination["placeId"],
+        destination["latitude"],
+        destination["longitude"],
+        mode,
+    ]
+    if mode == "public_transit":
+        # Timetables depend on the departure time; walking and driving geometry do not.
+        local = departureAt.astimezone(KST)
+        bucket = local.minute - local.minute % TRANSIT_BUCKET_MINUTES
+        keyPayload.append(local.strftime("%Y%m%d%H") + f"{bucket:02d}")
+    return hashlib.sha256(json.dumps(keyPayload).encode()).hexdigest()
+
+
 class TmapRoutes:
     def __init__(self, session, settings):
         self.session = session
         self.settings = settings
         self.calls = 0
+
+    def cachedRoute(self, origin, destination, departureAt, mode):
+        """A stored route without calling the provider, or None."""
+        cached = self.session.get(RouteCache, cacheId(origin, destination, mode, departureAt))
+        if cached and asUtc(cached.validUntil) > utcNow() and "failure" not in cached.payload:
+            return {**cached.payload, "cached": True}
+        return None
+
+    def store(self, identifier, payload, lifetime):
+        now = utcNow()
+        cached = self.session.get(RouteCache, identifier)
+        if cached:
+            cached.payload, cached.fetchedAt, cached.validUntil = payload, now, now + lifetime
+        else:
+            insertOnce(
+                self.session,
+                RouteCache,
+                {
+                    "id": identifier,
+                    "payload": payload,
+                    "fetchedAt": now,
+                    "validUntil": now + lifetime,
+                },
+            )
+        self.session.flush()
 
     def findRoute(self, origin, destination, departureAt, mode):
         if origin["placeId"] == destination["placeId"]:
@@ -134,26 +203,21 @@ class TmapRoutes:
                 "segments": [],
                 "fetchedAt": utcNow().isoformat(),
             }
-        keyPayload = [
-            origin["placeId"],
-            origin["latitude"],
-            origin["longitude"],
-            destination["placeId"],
-            destination["latitude"],
-            destination["longitude"],
-            mode,
-            departureAt.astimezone(KST).strftime("%Y%m%d%H%M"),
-        ]
-        cacheId = hashlib.sha256(json.dumps(keyPayload).encode()).hexdigest()
-        cached = self.session.get(RouteCache, cacheId)
+        identifier = cacheId(origin, destination, mode, departureAt)
+        cached = self.session.get(RouteCache, identifier)
         if cached and asUtc(cached.validUntil) > utcNow():
+            if "failure" in cached.payload:
+                raise AiFailure(cached.payload["failure"])
             return {**cached.payload, "cached": True}
-        if self.calls >= self.settings.maxRouteCalls:
-            raise AiFailure("route_call_budget_exhausted")
         isTransit = mode == "public_transit"
         key = self.settings.tmapTransitApiKey if isTransit else self.settings.tmapApiKey
         if not key.get_secret_value():
             raise AiFailure("transit_key_missing" if isTransit else "tmap_key_missing")
+        blocked = blockedUntil.get(isTransit)
+        if blocked and blocked[0] > utcNow():
+            raise AiFailure(blocked[1])
+        if self.calls >= self.settings.maxRouteCalls:
+            raise AiFailure("route_call_budget_exhausted")
         body = {
             "startX": str(origin["longitude"]),
             "startY": str(origin["latitude"]),
@@ -189,41 +253,52 @@ class TmapRoutes:
                 params=None if isTransit else {"version": 1},
                 headers={"appKey": key.get_secret_value(), "Accept": "application/json"},
                 json=body,
-                timeout=15,
+                timeout=REQUEST_TIMEOUT_SECONDS,
             )
-            if response.status_code >= 400:
-                raise AiFailure(f"tmap_http_{response.status_code}")
+        except httpx.HTTPError:
+            # httpx messages can carry request details; only the code is kept.
+            logger.warning("TMAP %s route failed: tmap_connection_error", mode)
+            raise AiFailure("tmap_connection_or_response_error") from None
+        failure = None
+        if response.status_code in BLOCKING_STATUSES:
+            failure = f"tmap_http_{response.status_code}"
+            blockedUntil[isTransit] = (utcNow() + timedelta(seconds=BLOCK_SECONDS), failure)
+        elif response.status_code >= 400 or response.status_code == 204:
+            providerCode = providerErrorCode(response)
+            failure = (
+                f"tmap_error_{providerCode}"
+                if providerCode
+                else f"tmap_http_{response.status_code}"
+            )
+            if response.status_code in {204, 400}:
+                # The provider answered that these two points have no route: do not ask again today.
+                self.store(identifier, {"failure": failure}, NO_ROUTE_LIFETIME)
+        if failure:
+            logger.warning(
+                "TMAP %s route failed: %s (%s -> %s)",
+                mode,
+                failure,
+                origin["placeId"],
+                destination["placeId"],
+            )
+            raise AiFailure(failure)
+        try:
             result = (
                 parseTransit(response.json()) if isTransit else parseRoad(response.json(), mode)
             )
-        except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError):
+        except (ValueError, TypeError, AttributeError, KeyError):
+            logger.warning("TMAP %s route failed: tmap_invalid_response", mode)
             raise AiFailure("tmap_connection_or_response_error") from None
         now = utcNow()
+        lifetime = CACHE_LIFETIMES[mode]
         result.update(
             {
                 "fetchedAt": now.isoformat(),
-                "validUntil": (now + timedelta(minutes=5)).isoformat(),
+                "validUntil": (now + lifetime).isoformat(),
                 "requestedDepartureAt": departureAt.isoformat(),
                 "cached": False,
                 "notice": "예상 소요시간입니다. 정확한 승차 시각·미래 교통상황·주차는 별도 확인이 필요합니다.",
             }
         )
-        if cached:
-            cached.payload, cached.fetchedAt, cached.validUntil = (
-                result,
-                now,
-                now + timedelta(minutes=5),
-            )
-        else:
-            insertOnce(
-                self.session,
-                RouteCache,
-                {
-                    "id": cacheId,
-                    "payload": result,
-                    "fetchedAt": now,
-                    "validUntil": now + timedelta(minutes=5),
-                },
-            )
-        self.session.flush()
+        self.store(identifier, result, lifetime)
         return result
