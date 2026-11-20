@@ -21,14 +21,21 @@ router = APIRouter(tags=["AI photography plans"])
 
 
 @router.post("/routes")
-def previewWalkingRoute(
+def previewTripRoute(
     payload: RoutePreviewRequest,
     request: Request,
     user: User = Depends(currentUser),
     session: Session = Depends(getSession),
 ):
-    """Walking legs between places in the given order; distance and time come only from TMAP."""
-    return previewRoute(session, request.app.state.settings, payload.placeIds, payload.optimize)
+    """Legs between places in the given order; distance and time come only from TMAP."""
+    return previewRoute(
+        session,
+        request.app.state.settings,
+        payload.placeIds,
+        payload.optimize,
+        mode=payload.mode,
+        departureAt=payload.departureAt,
+    )
 
 
 @router.post("/plan-proposals", status_code=202)

@@ -8,6 +8,11 @@ from neareast_api.db.base import utcNow
 from neareast_api.db.entities import Place
 from neareast_api.modules.planning.repository import distanceMeters
 from neareast_api.modules.planning.routes import TmapRoutes
+from neareast_api.modules.planning.scheduler import (
+    SHORT_WALK_METERS,
+    WALKING_LIMIT_MINUTES,
+    routeForLeg,
+)
 
 # Beyond this straight-line distance a leg is shown as a drive, not walked.
 WALK_MAX_METERS = 2000
@@ -17,8 +22,10 @@ EXACT_ORDER_LIMIT = 8
 ESTIMATED_WALK_DETOUR = 1.3
 WALK_METERS_PER_SECOND = 1.2
 ESTIMATED_DRIVE_DETOUR = 1.4
-DRIVE_METERS_PER_SECOND = 8.3
-DRIVE_OVERHEAD_SECONDS = 300
+# (metres per second, fixed seconds for parking or waiting)
+ESTIMATED_RIDES = {"car": (8.3, 300), "public_transit": (5.5, 600)}
+TRAVEL_HINTS = {"walk": "walk", "car": "drive", "public_transit": "transit"}
+PREVIEW_WALKING_LIMIT_SECONDS = WALKING_LIMIT_MINUTES["medium"] * 60
 
 
 def loadStops(session, placeIds):
@@ -48,56 +55,83 @@ def loadStops(session, placeIds):
     ]
 
 
-def straightLeg(origin, destination, travelHint, reason=None):
+def straightLeg(origin, destination, mode, travelHint, reason=None):
     return {
         "fromPlaceId": origin["placeId"],
         "toPlaceId": destination["placeId"],
+        "mode": mode,
         "source": "straight_line",
         "travelHint": travelHint,
         "distanceMeters": round(distanceMeters(origin, destination)),
         # A straight line is not a route, so no travel time is claimed for it.
         "durationSeconds": None,
+        "walkingSeconds": None,
         "path": [
             [origin["longitude"], origin["latitude"]],
             [destination["longitude"], destination["latitude"]],
         ],
+        "segments": [],
         "fallbackReason": reason,
     }
 
 
-def walkLeg(routes, origin, destination, now):
-    if distanceMeters(origin, destination) > WALK_MAX_METERS:
-        return straightLeg(origin, destination, "drive")
+def tripLeg(routes, origin, destination, departureAt, mode):
+    if mode == "walk" and distanceMeters(origin, destination) > WALK_MAX_METERS:
+        return straightLeg(origin, destination, "walk", "drive")
     try:
-        route = routes.findRoute(origin, destination, now, "walk")
+        if mode == "walk":
+            route, usedMode = routes.findRoute(origin, destination, departureAt, "walk"), "walk"
+        else:
+            # Close places are walked even on a car or transit trip, as in the planner.
+            route, usedMode = routeForLeg(
+                routes, origin, destination, departureAt, mode, PREVIEW_WALKING_LIMIT_SECONDS
+            )
     except AiFailure as error:
-        return straightLeg(origin, destination, "walk", error.code)
+        return straightLeg(origin, destination, mode, TRAVEL_HINTS[mode], error.code)
     geometry = route.get("geometry") or {}
     return {
         "fromPlaceId": origin["placeId"],
         "toPlaceId": destination["placeId"],
+        "mode": usedMode,
         "source": "tmap",
-        "travelHint": "walk",
+        "travelHint": TRAVEL_HINTS[usedMode],
         "distanceMeters": route["distanceMeters"],
         "durationSeconds": route["durationSeconds"],
+        "walkingSeconds": route.get("walkingSeconds"),
         "path": [point for line in geometry.get("coordinates", []) for point in line],
+        # Transit only: the walk, bus and train parts in order.
+        "segments": route.get("segments", []),
         "fallbackReason": None,
     }
 
 
-def orderingCost(routes, origin, destination, now):
-    straight = distanceMeters(origin, destination)
-    if straight > WALK_MAX_METERS:
-        return straight * ESTIMATED_DRIVE_DETOUR / DRIVE_METERS_PER_SECOND + DRIVE_OVERHEAD_SECONDS
-    # Walking time is close to symmetric: a stored answer in either direction is good enough to rank.
+def storedDuration(routes, origin, destination, departureAt, mode):
+    # Travel time is close to symmetric: an answer stored in either direction is enough to rank.
     for first, second in ((origin, destination), (destination, origin)):
-        cached = routes.cachedRoute(first, second, now, "walk")
+        cached = routes.cachedRoute(first, second, departureAt, mode)
         if cached:
             return cached["durationSeconds"]
-    try:
-        return routes.findRoute(origin, destination, now, "walk")["durationSeconds"]
-    except AiFailure:
-        return straight * ESTIMATED_WALK_DETOUR / WALK_METERS_PER_SECOND
+    return None
+
+
+def orderingCost(routes, origin, destination, departureAt, mode):
+    straight = distanceMeters(origin, destination)
+    walked = straight <= (WALK_MAX_METERS if mode == "walk" else SHORT_WALK_METERS)
+    if walked:
+        stored = storedDuration(routes, origin, destination, departureAt, "walk")
+        if stored is not None:
+            return stored
+        try:
+            return routes.findRoute(origin, destination, departureAt, "walk")["durationSeconds"]
+        except AiFailure:
+            return straight * ESTIMATED_WALK_DETOUR / WALK_METERS_PER_SECOND
+    if mode != "walk":
+        # Car and transit quotas are small, so ranking never spends a call on them.
+        stored = storedDuration(routes, origin, destination, departureAt, mode)
+        if stored is not None:
+            return stored
+    speed, overhead = ESTIMATED_RIDES["public_transit" if mode == "public_transit" else "car"]
+    return straight * ESTIMATED_DRIVE_DETOUR / speed + overhead
 
 
 def pathCost(order, costs):
@@ -127,33 +161,39 @@ def bestOrder(count, costs):
     return order
 
 
-def previewRoute(session, settings, placeIds, optimize=False, routeProvider=None):
+def previewRoute(
+    session, settings, placeIds, optimize=False, routeProvider=None, mode="walk", departureAt=None
+):
     stops = loadStops(session, list(dict.fromkeys(placeIds)))
     routes = routeProvider or TmapRoutes(session, settings)
-    now = utcNow()
+    departureAt = departureAt or utcNow()
     optimized = False
     if optimize and len(stops) > 2:
         costs = [[0.0] * len(stops) for _ in stops]
         for first in range(len(stops)):
             for second in range(first + 1, len(stops)):
-                cost = orderingCost(routes, stops[first], stops[second], now)
+                cost = orderingCost(routes, stops[first], stops[second], departureAt, mode)
                 costs[first][second] = costs[second][first] = cost
         order = bestOrder(len(stops), costs)
         optimized = order != list(range(len(stops)))
         stops = [stops[index] for index in order]
     legs = [
-        walkLeg(routes, origin, destination, now)
+        tripLeg(routes, origin, destination, departureAt, mode)
         for origin, destination in zip(stops, stops[1:], strict=False)
     ]
     sources = {leg["source"] for leg in legs}
     allRouted = sources == {"tmap"}
     return {
+        "mode": mode,
         "order": [stop["placeId"] for stop in stops],
         "optimized": optimized,
         "legs": legs,
         "totalDistanceMeters": sum(leg["distanceMeters"] for leg in legs),
         # A total that silently skipped straight-line legs would understate the trip.
         "totalDurationSeconds": sum(leg["durationSeconds"] for leg in legs) if allRouted else None,
+        "totalWalkingSeconds": sum(leg["walkingSeconds"] or 0 for leg in legs)
+        if allRouted
+        else None,
         "source": "tmap"
         if allRouted
         else "straight_line"

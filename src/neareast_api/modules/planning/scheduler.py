@@ -15,12 +15,27 @@ def proxyDistance(order, origin, destination):
 
 # Nobody drives or takes a bus between two spots a few minutes apart on foot.
 SHORT_WALK_METERS = 1000
+# Longest single walk accepted, by how much walking the traveller wants.
 WALKING_LIMIT_MINUTES = {"low": 20, "medium": 40, "high": 60}
+# On a trip made entirely on foot each leg may be longer.
+WALKING_TRIP_LIMIT_MINUTES = {"low": 30, "medium": 60, "high": 90}
+# Faster than anyone walks a town: a leg needing more than this is too far without asking the provider.
+BRISK_METERS_PER_SECOND = 1.6
+
+
+def walkingLimitSeconds(transportMode, walkingLevel):
+    limits = WALKING_TRIP_LIMIT_MINUTES if transportMode == "walk" else WALKING_LIMIT_MINUTES
+    return limits[walkingLevel or "medium"] * 60
 
 
 def routeForLeg(routes, origin, destination, departureAt, transportMode, walkingLimit):
     """The leg's route and the mode actually used: on foot when the two places are close."""
-    if distanceMeters(origin, destination) <= SHORT_WALK_METERS:
+    straight = distanceMeters(origin, destination)
+    if transportMode == "walk":
+        if straight / BRISK_METERS_PER_SECOND > walkingLimit:
+            raise AiFailure("walking_limit_exceeded")
+        return routes.findRoute(origin, destination, departureAt, "walk"), "walk"
+    if straight <= SHORT_WALK_METERS:
         try:
             walk = routes.findRoute(origin, destination, departureAt, "walk")
             if walk["walkingSeconds"] <= walkingLimit:
@@ -42,7 +57,7 @@ def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, wal
     for order in options:
         clock, previous, stops, legs = startsAt, origin, [], []
         travelSeconds, walkSeconds = 0, 0
-        walkingLimit = WALKING_LIMIT_MINUTES[walkingLevel or "medium"] * 60
+        walkingLimit = walkingLimitSeconds(transportMode, walkingLevel)
         try:
             for intent, candidate in order:
                 route, legMode = routeForLeg(

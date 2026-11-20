@@ -17,7 +17,7 @@ from neareast_api.db.entities import Photo, PhotoPlace, Place
 from neareast_api.modules.planning import routes as routesModule
 from neareast_api.modules.planning.preview import bestOrder, previewRoute, warmWalkingRoutes
 from neareast_api.modules.planning.routes import TmapRoutes, parseRoad
-from neareast_api.modules.planning.scheduler import routeForLeg
+from neareast_api.modules.planning.scheduler import routeForLeg, walkingLimitSeconds
 
 SAMPLE = json.loads((Path(__file__).parent / "fixtures" / "tmap_pedestrian.json").read_text())
 SECRET = "test-app-key-never-logged"
@@ -372,3 +372,102 @@ def testAppKeySpellingIsAcceptedAsTheTmapKey(monkeypatch):
     assert Settings.fromEnv().tmapApiKey.get_secret_value() == SECRET
     monkeypatch.setenv("NEAREAST_TMAP_API_KEY", "preferred-key")
     assert Settings.fromEnv().tmapApiKey.get_secret_value() == "preferred-key"
+
+
+class ModeRoutes:
+    """Answers per mode so a test can tell which mode each leg really used."""
+
+    def __init__(self, stored=None):
+        self.calls, self.modes, self.stored = 0, [], stored or {}
+
+    def cachedRoute(self, origin, destination, departureAt, mode):
+        seconds = self.stored.get((origin["placeId"], destination["placeId"], mode))
+        return {"durationSeconds": seconds} if seconds else None
+
+    def findRoute(self, origin, destination, departureAt, mode):
+        self.calls += 1
+        self.modes.append(mode)
+        seconds = {"walk": 420, "car": 900, "public_transit": 1500}[mode]
+        return {
+            "durationSeconds": seconds,
+            "distanceMeters": seconds * 2,
+            "walkingSeconds": {"walk": 420, "car": 0, "public_transit": 300}[mode],
+            "geometry": {
+                "type": "MultiLineString",
+                "coordinates": [[[129.1, 37.5], [129.2, 37.6]]],
+            },
+            "segments": [{"mode": "BUS", "route": "111"}] if mode == "public_transit" else [],
+        }
+
+
+@pytest.mark.parametrize(("mode", "hint"), [("car", "drive"), ("public_transit", "transit")])
+def testPreviewInCarOrTransitModeWalksOnlyTheShortLegs(session, mode, hint):
+    provider = ModeRoutes()
+    result = previewRoute(
+        session, settings(), ["lighthouse", "alley", "valley"], routeProvider=provider, mode=mode
+    )
+    near, far = result["legs"]
+    assert (near["mode"], near["travelHint"], near["durationSeconds"]) == ("walk", "walk", 420)
+    assert (far["mode"], far["travelHint"], far["source"]) == (mode, hint, "tmap")
+    assert provider.modes == ["walk", mode] and result["mode"] == mode
+    assert result["totalDurationSeconds"] == 420 + far["durationSeconds"]
+    assert result["totalWalkingSeconds"] == 420 + far["walkingSeconds"]
+    assert far["segments"] == (
+        [{"mode": "BUS", "route": "111"}] if mode == "public_transit" else []
+    )
+
+
+def testPreviewInCarModeFallsBackPerLegAndRanksWithoutSpendingCarCalls(session):
+    class NoCar(ModeRoutes):
+        carCalls = 0
+
+        def findRoute(self, origin, destination, departureAt, mode):
+            if mode == "car":
+                self.carCalls += 1
+                raise AiFailure("tmap_http_429")
+            return super().findRoute(origin, destination, departureAt, mode)
+
+    provider = NoCar()
+    result = previewRoute(
+        session,
+        settings(),
+        ["lighthouse", "valley", "harbor"],
+        optimize=True,
+        routeProvider=provider,
+        mode="car",
+    )
+    # The harbor is next to the lighthouse, so it is visited before the drive inland.
+    assert result["order"] == ["lighthouse", "harbor", "valley"] and result["optimized"] is True
+    walked, drive = result["legs"]
+    assert (walked["mode"], walked["source"]) == ("walk", "tmap")
+    assert (drive["mode"], drive["source"], drive["travelHint"]) == (
+        "car",
+        "straight_line",
+        "drive",
+    )
+    assert drive["fallbackReason"] == "tmap_http_429" and drive["durationSeconds"] is None
+    # Ranking the three places asked for no car route; only the final leg did.
+    assert provider.carCalls == 1
+    assert result["source"] == "mixed" and result["totalDurationSeconds"] is None
+
+
+def testWalkingTripRejectsLegsTooFarToWalkWithoutCallingTheProvider():
+    provider = ModeRoutes()
+    limit = walkingLimitSeconds("walk", "medium")
+    assert limit == 3600 and walkingLimitSeconds("car", "medium") == 2400
+    assert routeForLeg(provider, LIGHTHOUSE, HARBOR, utcNow(), "walk", limit)[1] == "walk"
+    with pytest.raises(AiFailure) as tooFar:
+        routeForLeg(provider, LIGHTHOUSE, VALLEY, utcNow(), "walk", limit)
+    assert tooFar.value.code == "walking_limit_exceeded" and provider.modes == ["walk"]
+
+
+def testRoutesEndpointAcceptsModeAndRejectsUnknownOnes(client, app, session, monkeypatch):
+    Provider(monkeypatch)
+    app.state.settings = settings()
+    credentials = register(client)
+    post = lambda body: client.post("/api/v1/routes", json=body, headers=credentials)  # noqa: E731
+    walked = post({"placeIds": ["lighthouse", "alley"], "mode": "car"})
+    assert walked.status_code == 200 and walked.json()["legs"][0]["mode"] == "walk"
+    assert post({"placeIds": ["lighthouse", "alley"], "mode": "bicycle"}).status_code == 422
+    timed = post({"placeIds": ["lighthouse", "alley"], "departureAt": "2027-05-01T10:00:00+09:00"})
+    assert timed.status_code == 200

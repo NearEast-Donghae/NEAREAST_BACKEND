@@ -6,7 +6,7 @@ from neareast_api.modules.auth.dto import InputDto
 
 
 class TravelConditions(InputDto):
-    transportMode: Literal["public_transit", "car"] | None = None
+    transportMode: Literal["public_transit", "car", "walk"] | None = None
     startsAt: AwareDatetime | None = None
     endsAt: AwareDatetime | None = None
     startPlaceId: str | None = None
