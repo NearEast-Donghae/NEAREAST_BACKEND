@@ -29,10 +29,15 @@ def testSeedRepeatDoesNotResetUsersOrEditorialChanges(app, tmp_path):
         assert session.scalar(select(func.count()).select_from(Photo)) == expectedPhotos
         assert session.scalar(select(func.count()).select_from(User)) == 0
         assert session.get(Photo, "3544318").cameraLatitude is None
-        # The three stations carry the coordinates the team gave, so routes can start there.
+        # The stations carry the coordinates the team gave, so routes can start there.
         stations = {
             placeId: session.get(Place, placeId)
-            for placeId in ("station_mangsang", "station_mukho", "station_chuam")
+            for placeId in (
+                "station_mangsang",
+                "station_mukho",
+                "station_chuam",
+                "station_mukhohang",
+            )
         }
         assert (stations["station_mangsang"].latitude, stations["station_mangsang"].longitude) == (
             37.5873815437722,
@@ -40,6 +45,7 @@ def testSeedRepeatDoesNotResetUsersOrEditorialChanges(app, tmp_path):
         )
         assert round(stations["station_mukho"].latitude, 6) == 37.546824
         assert round(stations["station_chuam"].longitude, 6) == 129.157247
+        assert round(stations["station_mukhohang"].latitude, 6) == 37.549797
         assert {station.coordinateStatus for station in stations.values()} == {"verified"}
     payload, _ = readSeed(seedPath)
     imageKeys = {

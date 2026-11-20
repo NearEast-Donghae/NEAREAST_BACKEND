@@ -1,4 +1,4 @@
-"""Give Mangsang, Mukho and Chuam stations their coordinates."""
+"""Give Mangsang, Mukho, Chuam and Mukhohang stations their coordinates."""
 
 from alembic import op
 
@@ -13,6 +13,7 @@ STATIONS = {
     "station_mangsang": (37.5873815437722, 129.097276846293),
     "station_mukho": (37.546823983577326, 129.1076923125885),
     "station_chuam": (37.47853608536803, 129.15724669712912),
+    "station_mukhohang": (37.5497974287221, 129.11239125626),
 }
 
 
