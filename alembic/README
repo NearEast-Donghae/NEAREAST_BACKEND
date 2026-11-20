@@ -1,0 +1,9 @@
+NEAREAST photography PostgreSQL migrations.
+
+Initial revision: 0001_photo_mvp, 22 domain tables.
+Settings come from NEAREAST_* environment variables or this repository .env.
+Models are registered through src/neareast_api/db/metadata.py.
+Local Compose executes a dedicated migration service before the API starts.
+AWS uses one release task; API replicas never run migrations on startup.
+Use alembic revision --autogenerate, review the generated SQL, then upgrade head.
+Use alembic check to detect uncommitted schema drift.

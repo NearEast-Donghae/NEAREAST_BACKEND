@@ -1,0 +1,73 @@
+name: neareast-photo-mvp
+x-db-environment: &db-environment
+  NEAREAST_DB_HOST: db
+  NEAREAST_DB_PORT: "5432"
+  NEAREAST_DB_NAME: "${NEAREAST_DB_NAME:-neareast_photo}"
+  NEAREAST_DB_USER: "${NEAREAST_DB_USER:-neareast}"
+  NEAREAST_DB_PASSWORD: "${NEAREAST_DB_PASSWORD:?Copy .env.example to .env and set a password}"
+  NEAREAST_DB_SSL_MODE: disable
+x-ai-environment: &ai-environment
+  NEAREAST_OPENAI_API_KEY: "${NEAREAST_OPENAI_API_KEY:-}"
+  NEAREAST_AI_MODEL: "${NEAREAST_AI_MODEL:-gpt-4.1-mini}"
+  NEAREAST_PHOTO_ANALYSIS_ENABLED: "${NEAREAST_PHOTO_ANALYSIS_ENABLED:-false}"
+  NEAREAST_TMAP_API_KEY: "${NEAREAST_TMAP_API_KEY:-}"
+  NEAREAST_TMAP_TRANSIT_API_KEY: "${NEAREAST_TMAP_TRANSIT_API_KEY:-}"
+  NEAREAST_MAX_ROUTE_CALLS: "${NEAREAST_MAX_ROUTE_CALLS:-30}"
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: "${NEAREAST_DB_NAME:-neareast_photo}"
+      POSTGRES_USER: "${NEAREAST_DB_USER:-neareast}"
+      POSTGRES_PASSWORD: "${NEAREAST_DB_PASSWORD:?Set NEAREAST_DB_PASSWORD}"
+    ports:
+      - "127.0.0.1:${NEAREAST_DB_PORT:-55440}:5432"
+    volumes:
+      - photo_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment: *db-environment
+    depends_on:
+      db:
+        condition: service_healthy
+  backend:
+    build: .
+    environment:
+      <<: [*db-environment, *ai-environment]
+      NEAREAST_DOCS_ENABLED: "${NEAREAST_DOCS_ENABLED:-true}"
+      NEAREAST_CORS_ORIGINS: "${NEAREAST_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
+      NEAREAST_MEDIA_BACKEND: local
+      NEAREAST_MEDIA_ROOT: /app/storage/uploads
+    ports:
+      - "127.0.0.1:${NEAREAST_HTTP_PORT:-8020}:8000"
+    volumes:
+      - photo_uploads:/app/storage/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=8).close()"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+  worker:
+    build: .
+    command: ["python", "-m", "neareast_api.worker"]
+    environment:
+      <<: [*db-environment, *ai-environment]
+      NEAREAST_MEDIA_ROOT: /app/storage/uploads
+    volumes:
+      - photo_uploads:/app/storage/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+volumes:
+  photo_postgres:
+  photo_uploads:

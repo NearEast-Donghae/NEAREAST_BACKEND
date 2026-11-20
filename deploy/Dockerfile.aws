@@ -1,0 +1,5 @@
+ARG BASE_IMAGE=neareast-photo-mvp-backend:latest
+FROM ${BASE_IMAGE}
+USER root
+RUN mkdir -p /app/certs && python -c "from urllib.request import urlretrieve; urlretrieve('https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem', '/app/certs/rds-global-bundle.pem')"
+USER 10001:10001

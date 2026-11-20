@@ -1,0 +1,42 @@
+import os
+import re
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    docsEnabled: bool = True
+    dbHost: str = "127.0.0.1"
+    dbPort: int = Field(default=55440, ge=1, le=65535)
+    dbName: str = "neareast_photo"
+    dbUser: str = "neareast"
+    dbPassword: SecretStr = SecretStr("")
+    corsOrigins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    mediaRoot: Path = Path("storage/uploads")
+    sessionHours: int = Field(default=168, ge=1, le=720)
+    maxUploadBytes: int = Field(default=10485760, ge=1024, le=52428800)
+    dbSslMode: Literal["disable", "prefer", "require", "verify-ca", "verify-full"] = "prefer"
+    dbSslRootCert: str = ""
+    mediaBackend: Literal["local", "s3"] = "local"
+    s3Bucket: str = ""
+    s3Prefix: str = "photos/"
+    awsRegion: str = "ap-northeast-2"
+    openaiApiKey: SecretStr = SecretStr("")
+    aiModel: str = "gpt-4.1-mini"
+    aiTimeoutSeconds: int = Field(default=60, ge=5, le=120)
+    photoAnalysisEnabled: bool = False
+    tmapApiKey: SecretStr = SecretStr("")
+    tmapTransitApiKey: SecretStr = SecretStr("")
+    maxRouteCalls: int = Field(default=30, ge=1, le=100)
+
+    @classmethod
+    def fromEnv(cls):
+        values = {}
+        for fieldName in cls.model_fields:
+            envName = "NEAREAST_" + re.sub(r"(?<!^)(?=[A-Z])", "_", fieldName).upper()
+            if envName in os.environ:
+                values[fieldName] = os.environ[envName]
+        return cls.model_validate(values)

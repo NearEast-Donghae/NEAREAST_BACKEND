@@ -1,0 +1,83 @@
+import json
+
+import httpx
+from pydantic import ValidationError
+
+
+class AiFailure(Exception):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def strictSchema(model):
+    schema = model.model_json_schema()
+
+    def visit(node):
+        if isinstance(node, dict):
+            node.pop("default", None)
+            if node.get("type") == "object":
+                node["additionalProperties"] = False
+                node["required"] = list(node.get("properties", {}))
+            for value in node.values():
+                visit(value)
+        elif isinstance(node, list):
+            for item in node:
+                visit(item)
+
+    visit(schema)
+    return schema
+
+
+class OpenAiClient:
+    def __init__(self, settings):
+        self.settings = settings
+
+    def generate(self, responseModel, instructions, context, imageUrl=None):
+        key = self.settings.openaiApiKey.get_secret_value()
+        if not key:
+            raise AiFailure("openai_key_missing")
+        content = [
+            {"type": "input_text", "text": json.dumps(context, ensure_ascii=False, default=str)}
+        ]
+        if imageUrl:
+            content.append({"type": "input_image", "image_url": imageUrl, "detail": "high"})
+        try:
+            response = httpx.post(
+                "https://api.openai.com/v1/responses",
+                headers={"Authorization": "Bearer " + key},
+                json={
+                    "model": self.settings.aiModel,
+                    "store": False,
+                    "instructions": instructions,
+                    "input": [{"role": "user", "content": content}],
+                    "max_output_tokens": 5000,
+                    "text": {
+                        "format": {
+                            "type": "json_schema",
+                            "name": responseModel.__name__,
+                            "strict": True,
+                            "schema": strictSchema(responseModel),
+                        }
+                    },
+                },
+                timeout=self.settings.aiTimeoutSeconds,
+            )
+            if response.status_code == 429:
+                raise AiFailure("openai_quota_or_rate_limit")
+            if response.status_code >= 400:
+                raise AiFailure(f"openai_http_{response.status_code}")
+            payload = response.json()
+            if payload.get("status") != "completed":
+                raise AiFailure("openai_incomplete_response")
+            outputs = [
+                part for item in payload.get("output", []) for part in item.get("content", [])
+            ]
+            if any(part.get("type") == "refusal" for part in outputs):
+                raise AiFailure("openai_refusal")
+            text = "".join(
+                part.get("text", "") for part in outputs if part.get("type") == "output_text"
+            )
+            return responseModel.model_validate_json(text)
+        except (httpx.HTTPError, ValueError, ValidationError):
+            raise AiFailure("openai_response_or_connection_error") from None

@@ -1,0 +1,32 @@
+{
+  "counts": {
+    "tags": 30,
+    "sources": 924,
+    "places": 135,
+    "place_tags": 66,
+    "place_sources": 296,
+    "photos": 726,
+    "photo_tags": 1060,
+    "photo_places": 555
+  },
+  "photoPublication": {
+    "draft": 712,
+    "published": 14
+  },
+  "photoLocation": {
+    "unknown": 683,
+    "approximate": 43
+  },
+  "placeCoordinates": {
+    "unknown": 9,
+    "approximate": 126
+  },
+  "copiedImageFiles": 14,
+  "limitations": [
+    "No camera coordinates inferred from a place name",
+    "Legacy place coordinates require re-verification",
+    "Unreviewed photos are not public",
+    "No mock users, likes, itineraries, events or live timetables",
+    "Tag matches are source-keyword candidates, not image recognition"
+  ]
+}

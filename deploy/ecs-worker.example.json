@@ -1,0 +1,112 @@
+{
+  "family": "neareast-photo-worker",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::000000000000:role/REPLACE_ECS_EXECUTION_ROLE",
+  "taskRoleArn": "arn:aws:iam::000000000000:role/REPLACE_NEAREAST_S3_ROLE",
+  "containerDefinitions": [
+    {
+      "name": "worker",
+      "image": "000000000000.dkr.ecr.ap-northeast-2.amazonaws.com/neareast-photo:REPLACE_IMMUTABLE_TAG",
+      "essential": true,
+      "user": "10001:10001",
+      "environment": [
+        {
+          "name": "NEAREAST_DB_HOST",
+          "value": "REPLACE_RDS_ENDPOINT"
+        },
+        {
+          "name": "NEAREAST_DB_PORT",
+          "value": "5432"
+        },
+        {
+          "name": "NEAREAST_DB_NAME",
+          "value": "neareast_photo"
+        },
+        {
+          "name": "NEAREAST_DB_USER",
+          "value": "neareast_api"
+        },
+        {
+          "name": "NEAREAST_DB_SSL_MODE",
+          "value": "verify-full"
+        },
+        {
+          "name": "NEAREAST_DB_SSL_ROOT_CERT",
+          "value": "/app/certs/rds-global-bundle.pem"
+        },
+        {
+          "name": "NEAREAST_DOCS_ENABLED",
+          "value": "false"
+        },
+        {
+          "name": "NEAREAST_CORS_ORIGINS",
+          "value": "https://REPLACE_FRONTEND_DOMAIN"
+        },
+        {
+          "name": "NEAREAST_MEDIA_BACKEND",
+          "value": "s3"
+        },
+        {
+          "name": "NEAREAST_S3_BUCKET",
+          "value": "REPLACE_PRIVATE_PHOTO_BUCKET"
+        },
+        {
+          "name": "NEAREAST_S3_PREFIX",
+          "value": "photos/"
+        },
+        {
+          "name": "NEAREAST_AWS_REGION",
+          "value": "ap-northeast-2"
+        },
+        {
+          "name": "NEAREAST_PHOTO_ANALYSIS_ENABLED",
+          "value": "true"
+        },
+        {
+          "name": "NEAREAST_AI_MODEL",
+          "value": "gpt-4.1-mini"
+        },
+        {
+          "name": "NEAREAST_MAX_ROUTE_CALLS",
+          "value": "30"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "NEAREAST_DB_PASSWORD",
+          "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:000000000000:secret:REPLACE_DB_SECRET:password::"
+        },
+        {
+          "name": "NEAREAST_OPENAI_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:000000000000:secret:REPLACE_AI_SECRET:openai_api_key::"
+        },
+        {
+          "name": "NEAREAST_TMAP_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:000000000000:secret:REPLACE_AI_SECRET:tmap_api_key::"
+        },
+        {
+          "name": "NEAREAST_TMAP_TRANSIT_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:ap-northeast-2:000000000000:secret:REPLACE_AI_SECRET:tmap_transit_api_key::"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/neareast-photo",
+          "awslogs-region": "ap-northeast-2",
+          "awslogs-stream-prefix": "worker"
+        }
+      },
+      "command": [
+        "python",
+        "-m",
+        "neareast_api.worker"
+      ]
+    }
+  ]
+}
