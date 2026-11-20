@@ -13,8 +13,10 @@ def proxyDistance(order, origin, destination):
     )
 
 
-# Nobody drives or takes a bus between two spots a few minutes apart on foot.
-SHORT_WALK_METERS = 1000
+# People walk a few minutes rather than wait for a bus; a car trip stays a car trip.
+SHORT_WALK_METERS = 700
+# The planner's own order is kept unless it wanders this much further than the shortest one.
+ORIGINAL_ORDER_TOLERANCE = 1.25
 # Longest single walk accepted, by how much walking the traveller wants.
 WALKING_LIMIT_MINUTES = {"low": 20, "medium": 40, "high": 60}
 # On a trip made entirely on foot each leg may be longer.
@@ -29,32 +31,50 @@ def walkingLimitSeconds(transportMode, walkingLevel):
 
 
 def routeForLeg(routes, origin, destination, departureAt, transportMode, walkingLimit):
-    """The leg's route and the mode actually used: on foot when the two places are close."""
+    """The leg's route and the mode actually used.
+
+    A drive is always a drive and a walk a walk; only a transit trip mixes in walking, for hops
+    too short for a bus, the way transit directions themselves do.
+    """
     straight = distanceMeters(origin, destination)
     if transportMode == "walk":
         if straight / BRISK_METERS_PER_SECOND > walkingLimit:
             raise AiFailure("walking_limit_exceeded")
         return routes.findRoute(origin, destination, departureAt, "walk"), "walk"
-    if straight <= SHORT_WALK_METERS:
+    if transportMode == "public_transit" and straight <= SHORT_WALK_METERS:
         try:
             walk = routes.findRoute(origin, destination, departureAt, "walk")
             if walk["walkingSeconds"] <= walkingLimit:
                 return walk, "walk"
         except AiFailure:
-            # The requested mode still gets its chance; its own failure is the one reported.
+            # Transit still gets its chance; its own failure is the one reported.
             pass
     return routes.findRoute(origin, destination, departureAt, transportMode), transportMode
 
 
+def candidateOrders(spots, origin, destination):
+    """Up to three visit orders, best guess first, ranked by straight-line distance alone.
+
+    Ranking costs no provider call; routes are fetched only for an order that is actually tried.
+    """
+
+    def proxy(order):
+        return proxyDistance(order, origin, destination)
+
+    ranked = sorted(permutations(spots), key=proxy)
+    original = tuple(spots)
+    alternatives = [order for order in ranked if order != original][:2]
+    # The model's order follows the light; it gives way only when it clearly zigzags.
+    if not alternatives or proxy(original) <= proxy(ranked[0]) * ORIGINAL_ORDER_TOLERANCE:
+        return [original, *alternatives]
+    return [alternatives[0], original, *alternatives[1:]]
+
+
 def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, walkingLevel, routes):
-    rankedOrders = sorted(
-        permutations(spots), key=lambda order: proxyDistance(order, origin, destination)
-    )
-    originalOrder = tuple(spots)
-    # Preserve the model's light-aware order alongside geographically short alternatives.
-    options = [originalOrder, *[order for order in rankedOrders if order != originalOrder][:2]]
-    feasible, failures = [], []
+    options = candidateOrders(spots, origin, destination)
+    feasible, failures, tried = [], [], 0
     for order in options:
+        tried += 1
         clock, previous, stops, legs = startsAt, origin, [], []
         travelSeconds, walkSeconds = 0, 0
         walkingLimit = walkingLimitSeconds(transportMode, walkingLevel)
@@ -142,6 +162,8 @@ def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, wal
                     "endArrivalAt": lastArrival.isoformat(),
                 }
             )
+            # The first order that fits the day is used; further orders would only spend calls.
+            break
         except AiFailure as error:
             if error.code in {
                 "route_call_budget_exhausted",
@@ -157,14 +179,14 @@ def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, wal
         return {
             "feasible": False,
             "reasons": sorted(set(failures)),
-            "alternativesChecked": len(options),
+            "alternativesChecked": tried,
         }
     best = min(feasible, key=lambda result: (result["travelSeconds"], result["walkingSeconds"]))
     return {
         **best,
         "feasible": True,
-        "alternativesChecked": len(options),
-        "optimizationScope": "LLM-selected stops; up to 3 geographic order candidates compared using provider travel times",
+        "alternativesChecked": tried,
+        "optimizationScope": "LLM-selected stops; visit orders ranked by straight-line distance, routed one at a time until one fits",
     }
 
 

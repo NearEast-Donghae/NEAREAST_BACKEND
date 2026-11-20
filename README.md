@@ -33,13 +33,13 @@ curl -X POST localhost:8020/api/v1/routes -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"placeIds":["a","b","c"],"mode":"walk","optimize":false}'
 ```
 
-- `mode`는 `walk`(기본)·`car`·`public_transit`이다. 자차·대중교통에서도 직선 1km 이하 구간은 도보 경로를 쓰고, 구간마다 실제 쓴 수단을 `mode`로 돌려준다. 대중교통 구간은 `segments`에 도보·버스·열차 구간이 순서대로 들어간다.
+- `mode`는 `walk`(기본)·`car`·`public_transit`이다. 자차는 모든 구간을 자차 경로로 조회한다. 대중교통은 버스를 기다릴 거리가 아닌 직선 700m 이하 구간만 도보 경로를 쓴다. 구간마다 실제 쓴 수단을 `mode`로 돌려준다. 대중교통 구간은 `segments`에 도보·버스·열차 구간이 순서대로 들어간다.
 - 대중교통은 시각에 따라 답이 달라 `departureAt`(없으면 지금)을 받는다. `NEAREAST_TMAP_TRANSIT_API_KEY`가 따로 필요하다.
 - 자전거 경로는 TMAP에 API가 없어 지원하지 않는다.
 - 구간마다 `source`가 `tmap`(실제 경로) 또는 `straight_line`(직선거리, 경로 아님)이다. 직선 구간은 시간을 주지 않고, 하나라도 섞이면 `totalDurationSeconds`는 `null`이다.
 - 도보(`walk`)에서 직선거리 2km를 넘는 구간은 TMAP을 부르지 않고 `travelHint: "drive"`로만 표시한다.
 - 키 오류·한도 초과·경로 없음이면 그 구간만 직선거리로 주고 `fallbackReason`에 코드를 남긴다. 키는 로그에 남기지 않는다.
-- `optimize: true`는 첫 장소를 고정하고 나머지 순서를 도보 시간 기준으로 다시 정한다.
+- `optimize: true`는 첫 장소를 고정하고 나머지 순서를 다시 정한다. 순서 비교에는 TMAP을 호출하지 않고, 이미 저장된 경로 시간과 직선거리만 쓴다. 호출은 정해진 순서의 구간 수만큼만 한다.
 - 도보 경로는 `route_cache`에 저장해 같은 구간을 다시 호출하지 않는다. 장소 좌표가 바뀌면 새로 조회한다.
 
 데모 전에 사진이 연결된 장소와 역 사이의 도보 구간을 미리 저장해 둔다.
@@ -52,7 +52,7 @@ docker compose exec backend python scripts/warm_routes.py --limit 200 # 하루 �
 
 결과의 `suspicious`는 도보 거리가 직선거리의 3배를 넘는 구간으로, 대개 장소 좌표가 잘못 찍힌 곳이다.
 
-Neary 일정의 이동 방법은 자차(`car`)·대중교통(`public_transit`)·도보(`walk`)다. 자차·대중교통 일정에서도 직선거리 1km 이하 구간은 도보로 먼저 조회하고, 걷기 한도를 넘으면 요청한 이동수단으로 다시 조회한다. 도보 일정은 한 구간 걷기 한도가 30·60·90분(걷기 선호 낮음·보통·높음)이다.
+Neary 일정의 이동 방법은 자차(`car`)·대중교통(`public_transit`)·도보(`walk`)다. 자차 일정은 모든 구간이 자차다. 대중교통 일정은 직선거리 700m 이하 구간만 도보로 먼저 조회하고, 걷기 한도를 넘으면 대중교통으로 다시 조회한다. 방문 순서 후보는 직선거리로만 순위를 매기고, 하루에 맞는 첫 순서가 나오면 다른 순서는 조회하지 않는다. 도보 일정은 한 구간 걷기 한도가 30·60·90분(걷기 선호 낮음·보통·높음)이다.
 
 ## 구성
 

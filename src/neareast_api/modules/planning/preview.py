@@ -8,11 +8,7 @@ from neareast_api.db.base import utcNow
 from neareast_api.db.entities import Place
 from neareast_api.modules.planning.repository import distanceMeters
 from neareast_api.modules.planning.routes import TmapRoutes
-from neareast_api.modules.planning.scheduler import (
-    SHORT_WALK_METERS,
-    WALKING_LIMIT_MINUTES,
-    routeForLeg,
-)
+from neareast_api.modules.planning.scheduler import WALKING_LIMIT_MINUTES, routeForLeg
 
 # Beyond this straight-line distance a leg is shown as a drive, not walked.
 WALK_MAX_METERS = 2000
@@ -82,7 +78,7 @@ def tripLeg(routes, origin, destination, departureAt, mode):
         if mode == "walk":
             route, usedMode = routes.findRoute(origin, destination, departureAt, "walk"), "walk"
         else:
-            # Close places are walked even on a car or transit trip, as in the planner.
+            # Same rule as the planner: a drive stays a drive, transit walks only short hops.
             route, usedMode = routeForLeg(
                 routes, origin, destination, departureAt, mode, PREVIEW_WALKING_LIMIT_SECONDS
             )
@@ -115,22 +111,17 @@ def storedDuration(routes, origin, destination, departureAt, mode):
 
 
 def orderingCost(routes, origin, destination, departureAt, mode):
+    """Seconds used to compare visit orders. It never calls the provider: quotas are small."""
     straight = distanceMeters(origin, destination)
-    walked = straight <= (WALK_MAX_METERS if mode == "walk" else SHORT_WALK_METERS)
-    if walked:
-        stored = storedDuration(routes, origin, destination, departureAt, "walk")
-        if stored is not None:
-            return stored
-        try:
-            return routes.findRoute(origin, destination, departureAt, "walk")["durationSeconds"]
-        except AiFailure:
-            return straight * ESTIMATED_WALK_DETOUR / WALK_METERS_PER_SECOND
-    if mode != "walk":
-        # Car and transit quotas are small, so ranking never spends a call on them.
-        stored = storedDuration(routes, origin, destination, departureAt, mode)
-        if stored is not None:
-            return stored
-    speed, overhead = ESTIMATED_RIDES["public_transit" if mode == "public_transit" else "car"]
+    if mode == "walk" and straight > WALK_MAX_METERS:
+        # Shown as a drive in a walking trip; ranked as one too.
+        mode = "car"
+    stored = storedDuration(routes, origin, destination, departureAt, mode)
+    if stored is not None:
+        return stored
+    if mode == "walk":
+        return straight * ESTIMATED_WALK_DETOUR / WALK_METERS_PER_SECOND
+    speed, overhead = ESTIMATED_RIDES[mode]
     return straight * ESTIMATED_DRIVE_DETOUR / speed + overhead
 
 

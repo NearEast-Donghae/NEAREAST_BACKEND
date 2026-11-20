@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -15,9 +16,16 @@ from neareast_api.db.ai_entities import RouteCache
 from neareast_api.db.base import utcNow
 from neareast_api.db.entities import Photo, PhotoPlace, Place
 from neareast_api.modules.planning import routes as routesModule
+from neareast_api.modules.planning.dto import SpotIntent
+from neareast_api.modules.planning.lighting import KST
 from neareast_api.modules.planning.preview import bestOrder, previewRoute, warmWalkingRoutes
 from neareast_api.modules.planning.routes import TmapRoutes, parseRoad
-from neareast_api.modules.planning.scheduler import routeForLeg, walkingLimitSeconds
+from neareast_api.modules.planning.scheduler import (
+    candidateOrders,
+    routeForLeg,
+    scheduleDay,
+    walkingLimitSeconds,
+)
 
 SAMPLE = json.loads((Path(__file__).parent / "fixtures" / "tmap_pedestrian.json").read_text())
 SECRET = "test-app-key-never-logged"
@@ -217,42 +225,48 @@ def testPreviewFallsBackToStraightLinePerLeg(session, monkeypatch):
     assert routed["legs"][0]["fallbackReason"] == "tmap_key_missing"
 
 
-def testOrderRecommendationUsesWalkingTimesAndKeepsTheFirstPlace(session, monkeypatch):
-    seconds = {
-        ("lighthouse", "alley"): 120,
-        ("alley", "harbor"): 300,
-        ("lighthouse", "harbor"): 900,
-    }
-
+def testOrderRecommendationKeepsTheFirstPlaceAndSpendsNoCallsOnRanking(session, monkeypatch):
     class Walks:
-        calls = 0
+        def __init__(self, stored=None):
+            self.calls, self.stored = 0, stored or {}
 
         def cachedRoute(self, origin, destination, departureAt, mode):
-            return None
+            seconds = self.stored.get((origin["placeId"], destination["placeId"]))
+            return {"durationSeconds": seconds} if seconds else None
 
         def findRoute(self, origin, destination, departureAt, mode):
             self.calls += 1
-            pair = (origin["placeId"], destination["placeId"])
-            duration = seconds.get(pair) or seconds[pair[::-1]]
             return {
-                "durationSeconds": duration,
-                "distanceMeters": duration,
-                "walkingSeconds": duration,
+                "durationSeconds": 100,
+                "distanceMeters": 120,
+                "walkingSeconds": 100,
                 "geometry": {
                     "type": "MultiLineString",
                     "coordinates": [[[129.1, 37.5], [129.2, 37.6]]],
                 },
             }
 
+    walks = Walks()
     result = previewRoute(
-        session, settings(), ["lighthouse", "harbor", "alley"], optimize=True, routeProvider=Walks()
+        session, settings(), ["lighthouse", "harbor", "alley"], optimize=True, routeProvider=walks
     )
+    # The alley lies between the lighthouse and the harbor.
     assert result["order"] == ["lighthouse", "alley", "harbor"] and result["optimized"] is True
-    assert result["totalDurationSeconds"] == 420 and result["source"] == "tmap"
-    untouched = previewRoute(
-        session, settings(), ["lighthouse", "harbor", "alley"], routeProvider=Walks()
+    # Three places, two legs: nothing was fetched just to compare orders.
+    assert walks.calls == 2 and result["source"] == "tmap"
+
+    untouched = Walks()
+    kept = previewRoute(
+        session, settings(), ["lighthouse", "harbor", "alley"], routeProvider=untouched
     )
-    assert untouched["order"] == ["lighthouse", "harbor", "alley"]
+    assert kept["order"] == ["lighthouse", "harbor", "alley"] and untouched.calls == 2
+
+    # A stored walking time outranks the straight-line guess: here the stairs make the alley slow.
+    stairs = Walks(stored={("lighthouse", "alley"): 3000, ("alley", "harbor"): 3000})
+    detour = previewRoute(
+        session, settings(), ["lighthouse", "alley", "harbor"], optimize=True, routeProvider=stairs
+    )
+    assert detour["order"] == ["lighthouse", "harbor", "alley"] and stairs.calls == 2
 
 
 def testBestOrderMatchesExhaustiveSearchBeyondExactLimit():
@@ -270,7 +284,7 @@ def testBestOrderMatchesExhaustiveSearchBeyondExactLimit():
     assert cost(order) <= cost(greedy)
 
 
-def testShortLegsAreWalkedAndLongLegsKeepTheRequestedMode():
+def testDriveStaysDriveAndTransitWalksOnlyShortHops():
     class Recorder:
         def __init__(self, walkSeconds=400, walkFails=False):
             self.modes, self.walkSeconds, self.walkFails = [], walkSeconds, walkFails
@@ -282,20 +296,27 @@ def testShortLegsAreWalkedAndLongLegsKeepTheRequestedMode():
             seconds = self.walkSeconds if mode == "walk" else 200
             return {"durationSeconds": seconds, "walkingSeconds": seconds if mode == "walk" else 0}
 
-    near = Recorder()
-    assert routeForLeg(near, LIGHTHOUSE, ALLEY, utcNow(), "car", 1200)[1] == "walk"
-    assert near.modes == ["walk"]
+    # Two spots 290 m apart: a driver still drives, with a single provider call.
+    driver = Recorder()
+    assert routeForLeg(driver, LIGHTHOUSE, ALLEY, utcNow(), "car", 1200)[1] == "car"
+    assert driver.modes == ["car"]
+    rider = Recorder()
+    assert routeForLeg(rider, LIGHTHOUSE, ALLEY, utcNow(), "public_transit", 1200)[1] == "walk"
+    assert rider.modes == ["walk"]
     far = Recorder()
-    assert routeForLeg(far, LIGHTHOUSE, VALLEY, utcNow(), "car", 1200)[1] == "car"
-    assert far.modes == ["car"]
-    # Too long a walk for this traveller, or no footpath: the requested mode is used instead.
+    assert routeForLeg(far, LIGHTHOUSE, VALLEY, utcNow(), "public_transit", 1200)[1] == (
+        "public_transit"
+    )
+    assert far.modes == ["public_transit"]
+    # Too long a walk for this traveller, or no footpath: transit is asked after all.
     tiring = Recorder(walkSeconds=1500)
-    assert (
-        routeForLeg(tiring, LIGHTHOUSE, ALLEY, utcNow(), "public_transit", 1200)[1]
-        == "public_transit"
+    assert routeForLeg(tiring, LIGHTHOUSE, ALLEY, utcNow(), "public_transit", 1200)[1] == (
+        "public_transit"
     )
     blocked = Recorder(walkFails=True)
-    assert routeForLeg(blocked, LIGHTHOUSE, ALLEY, utcNow(), "car", 1200)[1] == "car"
+    assert routeForLeg(blocked, LIGHTHOUSE, ALLEY, utcNow(), "public_transit", 1200)[1] == (
+        "public_transit"
+    )
 
 
 def testRoutesEndpointRequiresLoginAndValidPlaces(client, app, session, monkeypatch):
@@ -400,18 +421,22 @@ class ModeRoutes:
         }
 
 
-@pytest.mark.parametrize(("mode", "hint"), [("car", "drive"), ("public_transit", "transit")])
-def testPreviewInCarOrTransitModeWalksOnlyTheShortLegs(session, mode, hint):
+@pytest.mark.parametrize(
+    ("mode", "hint", "nearMode", "nearSeconds"),
+    [("car", "drive", "car", 900), ("public_transit", "transit", "walk", 420)],
+)
+def testPreviewUsesTheChosenModeAndTransitWalksShortHops(
+    session, mode, hint, nearMode, nearSeconds
+):
     provider = ModeRoutes()
     result = previewRoute(
         session, settings(), ["lighthouse", "alley", "valley"], routeProvider=provider, mode=mode
     )
     near, far = result["legs"]
-    assert (near["mode"], near["travelHint"], near["durationSeconds"]) == ("walk", "walk", 420)
+    assert (near["mode"], near["durationSeconds"]) == (nearMode, nearSeconds)
     assert (far["mode"], far["travelHint"], far["source"]) == (mode, hint, "tmap")
-    assert provider.modes == ["walk", mode] and result["mode"] == mode
-    assert result["totalDurationSeconds"] == 420 + far["durationSeconds"]
-    assert result["totalWalkingSeconds"] == 420 + far["walkingSeconds"]
+    assert provider.modes == [nearMode, mode] and result["mode"] == mode
+    assert result["totalDurationSeconds"] == nearSeconds + far["durationSeconds"]
     assert far["segments"] == (
         [{"mode": "BUS", "route": "111"}] if mode == "public_transit" else []
     )
@@ -419,13 +444,10 @@ def testPreviewInCarOrTransitModeWalksOnlyTheShortLegs(session, mode, hint):
 
 def testPreviewInCarModeFallsBackPerLegAndRanksWithoutSpendingCarCalls(session):
     class NoCar(ModeRoutes):
-        carCalls = 0
-
         def findRoute(self, origin, destination, departureAt, mode):
-            if mode == "car":
-                self.carCalls += 1
-                raise AiFailure("tmap_http_429")
-            return super().findRoute(origin, destination, departureAt, mode)
+            self.calls += 1
+            self.modes.append(mode)
+            raise AiFailure("tmap_http_429")
 
     provider = NoCar()
     result = previewRoute(
@@ -438,17 +460,12 @@ def testPreviewInCarModeFallsBackPerLegAndRanksWithoutSpendingCarCalls(session):
     )
     # The harbor is next to the lighthouse, so it is visited before the drive inland.
     assert result["order"] == ["lighthouse", "harbor", "valley"] and result["optimized"] is True
-    walked, drive = result["legs"]
-    assert (walked["mode"], walked["source"]) == ("walk", "tmap")
-    assert (drive["mode"], drive["source"], drive["travelHint"]) == (
-        "car",
-        "straight_line",
-        "drive",
-    )
-    assert drive["fallbackReason"] == "tmap_http_429" and drive["durationSeconds"] is None
-    # Ranking the three places asked for no car route; only the final leg did.
-    assert provider.carCalls == 1
-    assert result["source"] == "mixed" and result["totalDurationSeconds"] is None
+    assert {leg["mode"] for leg in result["legs"]} == {"car"}
+    assert {leg["travelHint"] for leg in result["legs"]} == {"drive"}
+    assert {leg["fallbackReason"] for leg in result["legs"]} == {"tmap_http_429"}
+    # Ranking the three places asked for nothing; only the two legs were attempted, by car.
+    assert provider.modes == ["car", "car"]
+    assert result["source"] == "straight_line" and result["totalDurationSeconds"] is None
 
 
 def testWalkingTripRejectsLegsTooFarToWalkWithoutCallingTheProvider():
@@ -462,12 +479,55 @@ def testWalkingTripRejectsLegsTooFarToWalkWithoutCallingTheProvider():
 
 
 def testRoutesEndpointAcceptsModeAndRejectsUnknownOnes(client, app, session, monkeypatch):
-    Provider(monkeypatch)
+    provider = Provider(monkeypatch)
     app.state.settings = settings()
     credentials = register(client)
     post = lambda body: client.post("/api/v1/routes", json=body, headers=credentials)  # noqa: E731
-    walked = post({"placeIds": ["lighthouse", "alley"], "mode": "car"})
-    assert walked.status_code == 200 and walked.json()["legs"][0]["mode"] == "walk"
+    driven = post({"placeIds": ["lighthouse", "alley"], "mode": "car"})
+    assert driven.status_code == 200 and driven.json()["legs"][0]["mode"] == "car"
+    assert provider.requests[-1]["url"].endswith("/tmap/routes")
     assert post({"placeIds": ["lighthouse", "alley"], "mode": "bicycle"}).status_code == 422
     timed = post({"placeIds": ["lighthouse", "alley"], "departureAt": "2027-05-01T10:00:00+09:00"})
     assert timed.status_code == 200
+
+
+def testPlannerTriesOneOrderAtATimeAndStopsAtTheFirstThatFits():
+    def stop(place):
+        return {
+            **place,
+            "required": False,
+            "sources": [],
+            "coordinateStatus": "approximate",
+            "accessStatus": "unknown",
+        }
+
+    def spot(place):
+        return (
+            SpotIntent(
+                placeId=place["placeId"],
+                dayIndex=0,
+                stayMinutes=30,
+                lightBand="any",
+                reason=place["name"],
+            ),
+            stop(place),
+        )
+
+    spots = [spot(ALLEY), spot(LIGHTHOUSE)]
+    # The model's order is as short as any other, so it is the one tried first.
+    assert candidateOrders(spots, stop(HARBOR), stop(HARBOR))[0] == tuple(spots)
+    # An order that returns to the coast between two inland neighbours is overruled.
+    temple = {"placeId": "temple", "name": "절", "latitude": 37.4635, "longitude": 129.0142}
+    zigzag = [spot(VALLEY), spot(LIGHTHOUSE), spot(temple)]
+    first = candidateOrders(zigzag, stop(HARBOR), stop(HARBOR))[0]
+    assert [candidate["placeId"] for _intent, candidate in first].index("lighthouse") != 1
+
+    provider = ModeRoutes()
+    start = utcNow().astimezone(KST).replace(hour=9, minute=0) + timedelta(days=1)
+    result = scheduleDay(
+        spots, stop(HARBOR), stop(HARBOR), start, start + timedelta(hours=9), "car", None, provider
+    )
+    assert result["feasible"] and result["alternativesChecked"] == 1
+    # Two stops and the return: three routes, all by car, none for the order that was not used.
+    assert provider.modes == ["car"] * 3
+    assert {leg["mode"] for leg in result["legs"]} == {"car"}
