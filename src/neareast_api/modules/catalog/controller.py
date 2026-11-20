@@ -30,8 +30,8 @@ from neareast_api.db.base import asUtc, utcNow
 from neareast_api.db.entities import (
     Event,
     Photo,
-    PhotoLike,
     PhotoPlace,
+    PhotoSave,
     PhotoTag,
     Place,
     PlaceSource,
@@ -144,13 +144,14 @@ def listPhotos(
         query = query.where(Photo.id.in_(select(PhotoTag.photoId).where(PhotoTag.tagId == tagId)))
     total = session.scalar(select(func.count()).select_from(query.subquery()))
     if sort == "popular":
-        likeCount = (
+        # Popularity is how many people saved a photo; likes are no longer collected.
+        saveCount = (
             select(func.count())
-            .where(PhotoLike.photoId == Photo.id)
+            .where(PhotoSave.photoId == Photo.id)
             .correlate(Photo)
             .scalar_subquery()
         )
-        query = query.order_by(likeCount.desc())
+        query = query.order_by(saveCount.desc())
     photos = session.scalars(
         query.order_by(Photo.createdAt.desc(), Photo.id).offset(offset).limit(limit)
     ).all()

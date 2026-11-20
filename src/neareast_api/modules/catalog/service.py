@@ -55,6 +55,13 @@ def photoResponses(session, photos, user=None):
             .group_by(PhotoLike.photoId)
         ).all()
     )
+    saves = dict(
+        session.execute(
+            select(PhotoSave.photoId, func.count())
+            .where(PhotoSave.photoId.in_(photoIds))
+            .group_by(PhotoSave.photoId)
+        ).all()
+    )
     liked = (
         set(
             session.scalars(
@@ -89,6 +96,7 @@ def photoResponses(session, photos, user=None):
             places=places.get(photo.id, []),
             likeCount=likes.get(photo.id, 0),
             liked=photo.id in liked,
+            saveCount=saves.get(photo.id, 0),
             saved=photo.id in saved,
             source=sources.get(photo.sourceId),
         )

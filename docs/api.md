@@ -18,7 +18,7 @@
 | 지도 장소 | GET /places?west=129&south=37&east=130&north=38&kind=station |
 | 장소 상세·출처 | GET /places/{placeId}, GET /places/{placeId}/sources |
 | 특정 장소/키워드 사진 | GET /photos?placeId=station_donghae&tagId=sea |
-| 전시회 | GET /photos?collection=community&sort=popular |
+| 전시회 | GET /photos?collection=community&sort=popular (저장한 사람이 많은 순) |
 | 사진 업로드 | POST /photos (multipart file, title, rightsConfirmed) → 비공개 초안 |
 | 업로드 정보 입력·공개 | PATCH /photos/{photoId} |
 | 사진 정보/이미지 | GET /photos/{photoId}, GET /photos/{photoId}/image |

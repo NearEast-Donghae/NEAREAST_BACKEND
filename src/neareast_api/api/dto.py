@@ -109,6 +109,8 @@ class PhotoResponse(OutputDto):
     places: list[PhotoPlaceResponse]
     likeCount: int
     liked: bool
+    # How many people keep this photo: the popularity the feed shows and sorts by.
+    saveCount: int
     saved: bool
     source: SourceResponse | None
     recommendationScore: float | None = None

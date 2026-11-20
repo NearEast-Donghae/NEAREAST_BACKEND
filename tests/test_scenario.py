@@ -130,6 +130,17 @@ def testPublicCatalogAndIdempotentPersonalLibrary(client):
         )
     photo = client.get("/api/v1/photos/sea-photo", headers=first).json()
     assert photo["likeCount"] == 1 and photo["liked"] and photo["saved"]
+    # Saving twice counts once, and everyone sees how many people saved it.
+    assert photo["saveCount"] == 1
+    assert client.put("/api/v1/users/me/saved-photos/sea-photo", headers=second).status_code == 204
+    assert client.get("/api/v1/photos/sea-photo").json()["saveCount"] == 2
+    # The most saved photo leads the popular order, whatever was added last.
+    popular = client.get("/api/v1/photos?sort=popular").json()["items"]
+    assert popular[0]["id"] == "sea-photo" and popular[0]["saveCount"] > popular[1]["saveCount"]
+    assert (
+        client.delete("/api/v1/users/me/saved-photos/sea-photo", headers=second).status_code == 204
+    )
+    assert client.get("/api/v1/photos/sea-photo").json()["saveCount"] == 1
     assert client.get("/api/v1/users/me/saved-photos", headers=second).json()["items"] == []
     assert len(client.get("/api/v1/users/me/saved-photos", headers=first).json()["items"]) == 1
     assert client.delete("/api/v1/photos/sea-photo/likes/me", headers=first).status_code == 204
