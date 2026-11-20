@@ -9,6 +9,7 @@
 | 로그인 | POST /sessions → accessToken, expiresAt |
 | 로그아웃 | DELETE /sessions/current |
 | 프로필 | GET, PATCH /users/me |
+| 회원 탈퇴 | DELETE /users/me (계정·세션·보관·대화·일정·올린 사진과 원본 파일 삭제) |
 | 사진 온보딩 후보 | GET /photos?collection=catalog, GET /tags |
 | 온보딩 완료/복원 | PUT, GET /users/me/onboarding |
 | 직접 취향 변경 | PUT, GET /users/me/preferences |
