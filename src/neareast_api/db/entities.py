@@ -262,6 +262,8 @@ class Conversation(Base):
     userId = Column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     title = Column(String(160), nullable=False)
     travelConditions = Column(DOCUMENT, nullable=False, default=dict)
+    # What Neary keeps between turns: collected photos, the running turn, the latest proposal.
+    agentState = Column(DOCUMENT, nullable=False, default=dict)
     createdAt = Column(DateTime(timezone=True), nullable=False, default=utcNow)
     updatedAt = Column(DateTime(timezone=True), nullable=False, default=utcNow, onupdate=utcNow)
 

@@ -19,10 +19,12 @@ def claimJob(session):
     job = session.scalar(
         select(AiJob)
         .where(
+            # Chat turns run inside the API process; an interrupted one is retried by the user.
+            AiJob.kind != "agent_turn",
             or_(
                 AiJob.status == "queued",
                 (AiJob.status == "running") & (AiJob.leaseUntil < now),
-            )
+            ),
         )
         .order_by(AiJob.createdAt)
         .with_for_update(skip_locked=True)
