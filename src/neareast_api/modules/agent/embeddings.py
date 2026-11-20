@@ -78,6 +78,8 @@ def embeddingText(photo, tagNames, rules):
     """
     metadata = photo.aiMetadata or {}
     scene = metadata.get("scene") or {}
+    if scene.get("reviewStatus") != "accepted":
+        scene = {}
     parts = [metadata.get("caption") or photo.description or "", scene.get("description") or ""]
     text = " ".join(part for part in parts if part)
     for pattern, kind in rules:

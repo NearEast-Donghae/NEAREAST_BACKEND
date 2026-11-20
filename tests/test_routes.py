@@ -646,3 +646,67 @@ def testMealBreakIsDroppedAndReportedWhenTheDayIsTooFull():
         spots[:1], harbor, harbor, tomorrowAt(9), tomorrowAt(11), "car", None, TenMinuteDrives()
     )
     assert morning["breaks"] == [] and morning["mealBreaksOmitted"] is False
+
+
+def testPreviewLooksUpEachLegAtTheTimeTheTravellerGetsThere(session):
+    class Clocked:
+        calls = 0
+
+        def __init__(self):
+            self.departures = []
+
+        def cachedRoute(self, origin, destination, departureAt, mode):
+            return None
+
+        def findRoute(self, origin, destination, departureAt, mode):
+            self.departures.append((destination["placeId"], mode, departureAt))
+            return {
+                "durationSeconds": 1500,
+                "distanceMeters": 9000,
+                "walkingSeconds": 300,
+                "geometry": {
+                    "type": "MultiLineString",
+                    "coordinates": [[[129.1, 37.5], [129.2, 37.6]]],
+                },
+                "segments": [],
+            }
+
+    start = tomorrowAt(10)
+    provider = Clocked()
+    result = previewRoute(
+        session,
+        settings(),
+        ["lighthouse", "valley", "harbor"],
+        routeProvider=provider,
+        mode="public_transit",
+        departureAt=start,
+    )
+    # The second bus is looked up for 10:25, when the first one has arrived, not for 10:00 again.
+    assert [moment for _place, _mode, moment in provider.departures] == [
+        start,
+        start + timedelta(minutes=25),
+    ]
+    assert [leg["departureAt"] for leg in result["legs"]] == [
+        start.isoformat(),
+        (start + timedelta(minutes=25)).isoformat(),
+    ]
+
+    class FirstLegFails(Clocked):
+        def findRoute(self, origin, destination, departureAt, mode):
+            if destination["placeId"] == "valley":
+                self.departures.append((destination["placeId"], mode, departureAt))
+                raise AiFailure("transit_route_unavailable")
+            return super().findRoute(origin, destination, departureAt, mode)
+
+    broken = FirstLegFails()
+    fallback = previewRoute(
+        session,
+        settings(),
+        ["lighthouse", "valley", "harbor"],
+        routeProvider=broken,
+        mode="public_transit",
+        departureAt=start,
+    )
+    # A straight-line leg has no travel time to add, so the next leg keeps the last known moment.
+    assert fallback["legs"][0]["durationSeconds"] is None
+    assert broken.departures[-1][2] == start

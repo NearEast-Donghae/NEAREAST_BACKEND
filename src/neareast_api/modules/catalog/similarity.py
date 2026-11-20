@@ -21,6 +21,16 @@ def compact(text):
     return re.sub(r"\s+", "", text or "")
 
 
+def descriptionText(photo):
+    """The photo's description plus, when a reviewer accepted one, its scene description."""
+    metadata = photo.aiMetadata or {}
+    scene = metadata.get("scene") or {}
+    reviewed = scene.get("description") if scene.get("reviewStatus") == "accepted" else ""
+    return " ".join(
+        part for part in (metadata.get("caption") or photo.description, reviewed) if part
+    )
+
+
 def captionBigrams(caption, placeNames):
     text = compact(caption)
     # Place names are removed so that "묵호역 역명판" and "추암역 역명판" look alike,
@@ -65,12 +75,7 @@ def buildIndex(session, visibleFilter):
         reverse=True,
     )
     placeNames = [name for name in placeNames if len(name) >= 2]
-    captions = {
-        photo.id: captionBigrams(
-            (photo.aiMetadata or {}).get("caption") or photo.description or "", placeNames
-        )
-        for photo in photos
-    }
+    captions = {photo.id: captionBigrams(descriptionText(photo), placeNames) for photo in photos}
     documentFrequency = Counter(gram for grams in captions.values() for gram in grams)
     total = max(len(captions), 1)
     captionVectors = {

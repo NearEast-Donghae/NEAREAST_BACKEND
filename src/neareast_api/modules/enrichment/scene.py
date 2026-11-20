@@ -63,6 +63,16 @@ RECORDED_FACT_CONFIDENCE = 0.95
 # detail "low" shows the model at most 512 px; a larger upload only costs bandwidth.
 ANALYSIS_IMAGE_PIXELS = 768
 PROVENANCE = "ai_scene_reviewed"
+# Tags an earlier automatic analysis attached. A reviewed scene is the better word on the things
+# it covers, so these are withdrawn when the review no longer supports them. Tags from the
+# source's own keywords or from an editor are never touched.
+SUPERSEDED_PROVENANCES = {"ai_image", PROVENANCE}
+REVIEWABLE_TAGS = {
+    *TIME_TAGS.values(),
+    *SEASON_TAGS.values(),
+    *ELEMENT_TAGS.values(),
+    *MOOD_TAGS.values(),
+}
 
 INSTRUCTIONS = (
     "동해에서 찍은 사진 한 장을 보고, 화면에 실제로 보이는 것만 기록한다. "
@@ -347,6 +357,7 @@ def applyReviewedSheet(session, rows, dryRun=False):
         "unclearMarks": [],
         "applied": 0,
         "tagLinksAdded": 0,
+        "tagLinksRemoved": 0,
         "errors": [],
     }
     tagIds = set(session.scalars(select(Tag.id)))
@@ -421,6 +432,16 @@ def applyReviewedSheet(session, rows, dryRun=False):
         if dryRun:
             continue
         photo.aiMetadata = {**(photo.aiMetadata or {}), "scene": record}
+        for relation in session.scalars(select(PhotoTag).where(PhotoTag.photoId == photo.id)):
+            # "기차" corrected away must not leave the photo under the rail tag.
+            if (
+                relation.provenance in SUPERSEDED_PROVENANCES
+                and relation.tagId in REVIEWABLE_TAGS
+                and relation.tagId not in tags
+            ):
+                session.delete(relation)
+                report["tagLinksRemoved"] += 1
+        session.flush()
         for tagId, weight in tags.items():
             # An existing link, from the source or an editor, is never overwritten.
             if session.get(PhotoTag, (photo.id, tagId)) is None:
@@ -435,6 +456,8 @@ def applyReviewedSheet(session, rows, dryRun=False):
                     },
                 )
                 report["tagLinksAdded"] += 1
+    # Search by meaning reads stored vectors; they follow the new descriptions once re-embedded.
+    report["embeddingsNeedRefresh"] = report["applied"] > 0 and not dryRun
     reviewed = report["accepted"] + report["rejected"]
     report["acceptanceRate"] = round(report["accepted"] / reviewed, 3) if reviewed else None
     if not dryRun:

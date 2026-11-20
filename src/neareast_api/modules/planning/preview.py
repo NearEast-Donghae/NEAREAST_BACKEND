@@ -1,3 +1,4 @@
+from datetime import timedelta
 from itertools import permutations
 
 from fastapi import HTTPException
@@ -168,10 +169,14 @@ def previewRoute(
         order = bestOrder(len(stops), costs)
         optimized = order != list(range(len(stops)))
         stops = [stops[index] for index in order]
-    legs = [
-        tripLeg(routes, origin, destination, departureAt, mode)
-        for origin, destination in zip(stops, stops[1:], strict=False)
-    ]
+    legs, clock = [], departureAt
+    for origin, destination in zip(stops, stops[1:], strict=False):
+        # A bus or train is looked up for the moment the traveller actually reaches the stop.
+        leg = tripLeg(routes, origin, destination, clock, mode)
+        leg["departureAt"] = clock.isoformat()
+        if leg["durationSeconds"] is not None:
+            clock += timedelta(seconds=leg["durationSeconds"])
+        legs.append(leg)
     sources = {leg["source"] for leg in legs}
     allRouted = sources == {"tmap"}
     return {

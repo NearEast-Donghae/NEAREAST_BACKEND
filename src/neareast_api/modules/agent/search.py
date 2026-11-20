@@ -110,6 +110,23 @@ class PlaceEntry:
         return self.latitude is not None
 
 
+def reviewedSceneText(metadata):
+    """Words of an accepted scene analysis: its description, elements, mood, light and weather."""
+    scene = (metadata or {}).get("scene") or {}
+    if scene.get("reviewStatus") != "accepted":
+        return ""
+    words = [
+        *(scene.get("elements") or []),
+        *(scene.get("mood") or []),
+        *(
+            value
+            for value in (scene.get("timeOfDay"), scene.get("season"), scene.get("weather"))
+            if value and value != "불명"
+        ),
+    ]
+    return " ".join([scene.get("description") or "", *words]).strip()
+
+
 def bigrams(text):
     tokens = re.findall(r"[가-힣]{2,}|[A-Za-z]{3,}", text or "")
     return Counter(
@@ -199,7 +216,10 @@ class CatalogIndex:
         self.photos = {}
         grams = {}
         for photo in photoRows:
-            caption = (photo.aiMetadata or {}).get("caption") or photo.description or ""
+            metadata = photo.aiMetadata or {}
+            caption = metadata.get("caption") or photo.description or ""
+            # A description a reviewer accepted is searched along with the original one.
+            sceneText = reviewedSceneText(metadata)
             latitude, longitude, precision = self.position(photo, photoPlaces[photo.id])
             self.photos[photo.id] = PhotoEntry(
                 photo.id,
@@ -213,7 +233,7 @@ class CatalogIndex:
                 saves=saves.get(photo.id, 0),
                 likes=likes.get(photo.id, 0),
             )
-            grams[photo.id] = bigrams(f"{photo.title} {caption}")
+            grams[photo.id] = bigrams(f"{photo.title} {caption} {sceneText}")
         documentFrequency = Counter(gram for counts in grams.values() for gram in counts)
         total = max(len(grams), 1)
         self.idf = {

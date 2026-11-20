@@ -495,3 +495,77 @@ def testVisionCallSendsRequestedDetailAndRecordsUsage(monkeypatch):
     client.generate(SceneAnalysis, "x", {}, imageUrl="data:image/jpeg;base64,AAAA")
     assert sent[1]["input"][0]["content"][1]["detail"] == "high"
     assert "temperature" not in sent[1]
+
+
+def testCorrectedReviewWithdrawsEarlierAutomaticTags(session):
+    session.add(Tag(id="rail", name="철도", dimension="subject")) if session.get(
+        Tag, "rail"
+    ) is None else None
+    session.add(Tag(id="detail", name="디테일", dimension="composition"))
+    session.flush()
+    for tagId, provenance in (
+        ("rail", "ai_image"),
+        ("detail", "ai_image"),
+        ("harbor", "source_keyword"),
+        ("night", "ai_image"),
+    ):
+        session.add(
+            PhotoTag(photoId="no-record", tagId=tagId, confidence=0.6, provenance=provenance)
+        )
+    session.commit()
+
+    def tagsOf(photoId):
+        return {
+            relation.tagId: relation.provenance
+            for relation in session.scalars(select(PhotoTag).where(PhotoTag.photoId == photoId))
+        }
+
+    # The reviewer accepted a scene with a boat on the sea in daylight: no train, not at night.
+    first = applyReviewedSheet(
+        session,
+        [
+            sheetRow(
+                "no-record",
+                "y",
+                timeOfDay="낮",
+                aiTimeOfDay="낮",
+                exifTimeOfDay="",
+                elements="바다; 배",
+                mood="",
+            )
+        ],
+    )
+    session.commit()
+    assert first["tagLinksRemoved"] == 2 and first["embeddingsNeedRefresh"] is True
+    assert tagsOf("no-record") == {
+        # Composition is not something the scene review speaks about.
+        "detail": "ai_image",
+        # The source's own keyword stays even though the review did not mention a harbor.
+        "harbor": "source_keyword",
+        "sea": "ai_scene_reviewed",
+        "boat": "ai_scene_reviewed",
+        "day": "ai_scene_reviewed",
+        "winter": "ai_scene_reviewed",
+    }
+    # On a second look the boat was a rock: the earlier reviewed tag goes as well.
+    second = applyReviewedSheet(
+        session,
+        [
+            sheetRow(
+                "no-record",
+                "y",
+                timeOfDay="낮",
+                aiTimeOfDay="낮",
+                exifTimeOfDay="",
+                elements="바다",
+                mood="",
+            )
+        ],
+    )
+    session.commit()
+    assert second["tagLinksRemoved"] == 1 and "boat" not in tagsOf("no-record")
+    preview = applyReviewedSheet(
+        session, [sheetRow("no-record", "y", elements="", mood="")], dryRun=True
+    )
+    assert preview["tagLinksRemoved"] == 0 and preview["embeddingsNeedRefresh"] is False
+    assert "sea" in tagsOf("no-record")
