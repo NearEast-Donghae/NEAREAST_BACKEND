@@ -11,7 +11,12 @@ from neareast_api.core.llm import AiFailure, strictSchema
 from neareast_api.db.base import utcNow
 from neareast_api.db.entities import Photo, TravelPlan
 from neareast_api.modules.agent.gazetteer import parseRadius, parseScope
-from neareast_api.modules.agent.search import searchPhotos, searchSpots, spotsOnTheWay
+from neareast_api.modules.agent.search import (
+    searchPhotos,
+    searchSpots,
+    similarByMeaning,
+    spotsOnTheWay,
+)
 from neareast_api.modules.catalog.similarity import similarPhotos
 from neareast_api.modules.planning.dto import ProposalRequest, RevisionRequest
 from neareast_api.modules.planning.lighting import KST, lightWindows
@@ -118,6 +123,8 @@ class ToolContext:
     trip: list
     state: dict
     routeProvider: object = None
+    # Turns a search phrase into a meaning vector; None searches by words and tags only.
+    embedder: object = None
     # What the user actually wrote: this message, and theirs earlier in the conversation.
     message: str = ""
     userTexts: list = field(default_factory=list)
@@ -223,6 +230,19 @@ def locationAndQuery(context, near, query):
     return location, problem, query.strip()
 
 
+def embeddingKey(context):
+    return (context.settings.embeddingModel, context.settings.embeddingDimensions)
+
+
+def phraseMeaning(context, query):
+    """The search phrase as a vector, when embeddings are available for this catalog."""
+    key = embeddingKey(context)
+    if not query or context.embedder is None or not context.index.embeddings.get(key):
+        return None
+    vector = context.embedder(query)
+    return {"key": key, "vector": vector} if vector is not None else None
+
+
 def searchPhotosTool(context, arguments):
     location, problem, query = locationAndQuery(context, arguments.near, arguments.query)
     if problem:
@@ -237,6 +257,7 @@ def searchPhotosTool(context, arguments):
         arguments.tagIds,
         query,
         limit,
+        semantic=phraseMeaning(context, query),
     )
     if "error" in result:
         return withAreaHint(context, result)
@@ -418,10 +439,22 @@ def similarPhotosTool(context, arguments):
     if not seeds:
         return {"error": "unknown_photos", "photoIds": arguments.photoIds[:5]}
     limit = min(max(arguments.limit or 8, 1), MAX_PHOTO_RESULTS)
-    matches = similarPhotos(context.session, seeds, Photo.publicationStatus == "published", limit)
+    matches = similarByMeaning(context.index, seeds, embeddingKey(context), limit)
+    if matches is None:
+        # No embedding for these photos yet: fall back to shared words and tags.
+        matches = [
+            {
+                "photoId": match["photo"].id,
+                "sharedTagIds": match["sharedTagIds"],
+                "samePlace": match["samePlace"],
+            }
+            for match in similarPhotos(
+                context.session, seeds, Photo.publicationStatus == "published", limit
+            )
+        ]
     items = []
     for match in matches:
-        photo = context.index.photos.get(match["photo"].id)
+        photo = context.index.photos.get(match["photoId"])
         if photo is None:
             continue
         items.append(
