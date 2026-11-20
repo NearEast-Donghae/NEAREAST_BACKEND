@@ -1,4 +1,7 @@
 {
+  "releaseId": "photo-enrichment-20261120T163647Z",
+  "sha256": "28d74140a2252c555389f0d929af7825e3e86d302a37dcdbc1ea1f872c6746cb",
+  "generatedAt": "2026-11-20T16:36:47.738225+00:00",
   "counts": {
     "tags": 30,
     "sources": 924,
@@ -6,27 +9,577 @@
     "place_tags": 66,
     "place_sources": 296,
     "photos": 726,
-    "photo_tags": 1060,
-    "photo_places": 555
+    "photo_tags": 3576,
+    "photo_places": 582
   },
-  "photoPublication": {
-    "draft": 712,
-    "published": 14
+  "images": 677,
+  "capturePrecision": {
+    "second": 240,
+    "month": 464,
+    "year": 6,
+    "day": 7,
+    "unknown": 9
   },
-  "photoLocation": {
-    "unknown": 683,
-    "approximate": 43
+  "withSourceTime": 240,
+  "withTimezone": 4,
+  "withCameraCoordinates": 43,
+  "withSubjectPlace": 582,
+  "regionScope": {
+    "donghae_source": 627,
+    "outside_donghae_area": 23,
+    "needs_region_review": 76
   },
-  "placeCoordinates": {
-    "unknown": 9,
-    "approximate": 126
+  "aiAnalyzed": 677,
+  "aiTimeOfDay": {
+    "unknown": 508,
+    "daytime": 140,
+    "not_analyzed": 49,
+    "night": 10,
+    "low_sun": 19
   },
-  "copiedImageFiles": 14,
-  "limitations": [
-    "No camera coordinates inferred from a place name",
-    "Legacy place coordinates require re-verification",
-    "Unreviewed photos are not public",
-    "No mock users, likes, itineraries, events or live timetables",
-    "Tag matches are source-keyword candidates, not image recognition"
+  "publication": {
+    "published": 606,
+    "draft": 120
+  },
+  "issues": [
+    {
+      "photoId": "1927870",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "1927870",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "1927883",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "1927883",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798212",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798212",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798228",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798228",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798244",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798244",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798355",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798355",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798452",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798452",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798463",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798463",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798469",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798469",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798472",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798472",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798480",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798480",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798517",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798517",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798527",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798527",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798531",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798531",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798533",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798533",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798538",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798538",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798541",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798541",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798543",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798543",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2798544",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2798544",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2800670",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2800670",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2800681",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2800681",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2800684",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2800684",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2800689",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2800689",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2800715",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2800715",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2800757",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2800757",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2800760",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2800760",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2800997",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2800997",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2800999",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2800999",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801001",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801001",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801004",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801004",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801007",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801007",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801008",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801008",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801040",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801040",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801042",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801042",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801044",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801044",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801058",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801058",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801062",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801062",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801065",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801065",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801070",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801070",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801085",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801085",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801146",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801146",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801147",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801147",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801148",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801148",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801149",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801149",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801150",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801150",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801151",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801151",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801152",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801152",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801154",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801154",
+      "issue": "ai_analysis_missing"
+    },
+    {
+      "photoId": "2801155",
+      "issue": "source_image_unavailable",
+      "errors": [
+        "Source returned HTTP 404"
+      ]
+    },
+    {
+      "photoId": "2801155",
+      "issue": "ai_analysis_missing"
+    }
   ]
 }

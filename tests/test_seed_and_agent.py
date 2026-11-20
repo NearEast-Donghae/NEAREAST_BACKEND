@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from neareast_api.core.config import Settings
 from neareast_api.core.storage import MediaStorage
 from neareast_api.db.entities import Photo, User
-from neareast_api.db.seed import importSeed
+from neareast_api.db.seed import importSeed, readSeed
 from neareast_api.modules.agent.ports import AgentResult
 
 
@@ -29,7 +29,11 @@ def testSeedRepeatDoesNotResetUsersOrEditorialChanges(app, tmp_path):
         assert session.scalar(select(func.count()).select_from(Photo)) == expectedPhotos
         assert session.scalar(select(func.count()).select_from(User)) == 0
         assert session.get(Photo, "3544318").cameraLatitude is None
-    assert len(list((tmp_path / "media").glob("*.jpg"))) == 14
+    payload, _ = readSeed(seedPath)
+    imageKeys = {
+        photo["storageKey"] for photo in payload["tables"]["photos"] if photo.get("storageKey")
+    }
+    assert {path.name for path in (tmp_path / "media").glob("*.jpg")} == imageKeys
 
 
 def testAgentWindowAndSourcesNeverInventMissingCitations(client, app):

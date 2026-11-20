@@ -1,7 +1,7 @@
 import gzip
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import DateTime
@@ -25,6 +25,42 @@ SEED_TABLES = frozenset(
     }
 )
 MAX_SEED_BYTES = 64 * 1024 * 1024
+PHOTO_UPDATE_FIELDS = frozenset(
+    {
+        "capturedAt",
+        "capturedAtText",
+        "capturedAtPrecision",
+        "capturedDate",
+        "capturedTime",
+        "capturedTimezone",
+        "captureEvidence",
+        "cameraLatitude",
+        "cameraLongitude",
+        "locationStatus",
+        "locationMethod",
+        "locationAccuracyMeters",
+        "locationSourceUrl",
+        "locationCheckedAt",
+        "locationText",
+        "cameraMetadata",
+        "aiMetadata",
+        "description",
+        "rawMetadata",
+        "storageKey",
+        "contentHash",
+        "imageUrl",
+        "thumbnailUrl",
+        "mimeType",
+        "fileSize",
+        "width",
+        "height",
+        "publicationStatus",
+        "rightsStatus",
+        "licenseName",
+        "licenseUrl",
+        "attribution",
+    }
+)
 
 
 def readSeed(seedPath):
@@ -38,7 +74,10 @@ def readSeed(seedPath):
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     ).encode()
     checksum = hashlib.sha256(encoded).hexdigest()
-    if checksum != envelope["sha256"] or payload.get("format") != "neareast-photo-seed-v1":
+    if checksum != envelope["sha256"] or payload.get("format") not in {
+        "neareast-photo-seed-v1",
+        "neareast-photo-seed-v2",
+    }:
         raise ValueError("Invalid seed format or checksum")
     if set(payload["tables"]) - SEED_TABLES:
         raise ValueError("Seed contains private or unsupported tables")
@@ -46,6 +85,58 @@ def readSeed(seedPath):
         if photo.get("ownerId"):
             raise ValueError("Seed cannot contain user-owned photos")
     return payload, checksum
+
+
+def restoreDateTimes(table, values):
+    values = dict(values)
+    for column in table.columns:
+        if isinstance(column.type, DateTime) and isinstance(values.get(column.name), str):
+            values[column.name] = datetime.fromisoformat(values[column.name].replace("Z", "+00:00"))
+            if values[column.name].tzinfo is not None:
+                values[column.name] = values[column.name].astimezone(timezone.utc)
+    return values
+
+
+def applyPhotoUpdates(session, updates):
+    from neareast_api.db.entities import Photo
+
+    changed, conflicts = set(), []
+
+    def matches(actual, expected):
+        if isinstance(actual, datetime) and isinstance(expected, datetime):
+            actual = actual.replace(tzinfo=timezone.utc) if actual.tzinfo is None else actual
+            expected = (
+                expected.replace(tzinfo=timezone.utc) if expected.tzinfo is None else expected
+            )
+        return actual == expected
+
+    for change in updates:
+        photo = session.get(Photo, change["id"])
+        if photo is None or photo.ownerId is not None:
+            raise ValueError("Photo metadata updates must target existing catalog photos")
+        expected = restoreDateTimes(Photo.__table__, change["expected"])
+        values = restoreDateTimes(Photo.__table__, change["values"])
+        if set(values) != set(expected) or set(values) - PHOTO_UPDATE_FIELDS:
+            raise ValueError("Unsupported photo enrichment fields")
+        if all(matches(getattr(photo, key), value) for key, value in values.items()):
+            continue
+        if not all(
+            matches(getattr(photo, key), value) or matches(getattr(photo, key), values[key])
+            for key, value in expected.items()
+        ):
+            conflicts.append(
+                {
+                    "photoId": photo.id,
+                    "group": change.get("group"),
+                    "reason": "existing_editorial_value_preserved",
+                }
+            )
+            continue
+        for key, value in values.items():
+            setattr(photo, key, value)
+        changed.add(photo.id)
+    session.flush()
+    return {"updatedPhotos": len(changed), "preservedEdits": conflicts}
 
 
 def importSeed(session, seedPath, storage, dryRun=False):
@@ -73,16 +164,12 @@ def importSeed(session, seedPath, storage, dryRun=False):
         if table.name not in SEED_TABLES:
             continue
         for original in payload["tables"].get(table.name, []):
-            values = dict(original)
+            values = restoreDateTimes(table, original)
             if set(values) - set(table.columns.keys()):
                 raise ValueError(f"Unknown columns in {table.name}")
-            for column in table.columns:
-                if isinstance(column.type, DateTime) and isinstance(values.get(column.name), str):
-                    values[column.name] = datetime.fromisoformat(
-                        values[column.name].replace("Z", "+00:00")
-                    )
             # Re-running a seed never overwrites later moderation or editorial corrections.
             session.execute(insert(table).values(**values).on_conflict_do_nothing())
+    updateReport = applyPhotoUpdates(session, payload.get("photoUpdates", []))
     if not existing:
         session.add(
             SeedRelease(
@@ -90,4 +177,9 @@ def importSeed(session, seedPath, storage, dryRun=False):
             )
         )
     session.flush()
-    return {"releaseId": payload["releaseId"], "alreadyImported": bool(existing), "counts": counts}
+    return {
+        "releaseId": payload["releaseId"],
+        "alreadyImported": bool(existing),
+        "counts": counts,
+        **updateReport,
+    }

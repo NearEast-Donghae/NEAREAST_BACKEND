@@ -42,7 +42,7 @@ src/neareast_api/
     agent/              AI 에이전트 연결 계약
   worker.py             PostgreSQL 작업 큐 처리
 alembic/                초기 22개 + AI 작업 관련 3개 테이블
-seeds/                  공개 seed·14장 이미지·출처 안내
+seeds/                  사진 카탈로그 seed·관리 이미지·출처 및 보강 근거
 scripts/                적재·OpenAPI 내보내기
 tests/                 시나리오·권한·seed·S3 계약 테스트
 deploy/                AWS ECS/IAM 템플릿·RDS CA 이미지
@@ -54,7 +54,7 @@ deploy/                AWS ECS/IAM 템플릿·RDS CA 이미지
 
 사진 결측 정보 Vision 분석, LLM 출사 계획 제안·자연어 수정, 천문 시간대 계산, TMAP 차량/대중교통 경로 조회, 일정 검증·확정 저장을 구현했다. API와 워커는 별도 컨테이너다. 설정과 단계별 계약은 [AI 파이프라인](docs/ai-pipelines.md)을 따른다. 원본 GPS·촬영 시각은 AI가 덮어쓰지 않으며 추정 정보는 별도 저장·검토한다.
 
-일반 대화용 TravelAgent는 아직 미연결이라 `/conversations/{id}/responses`는 503을 반환한다. 자연어 계획은 `/plan-proposals` 및 `/plans/{id}/revision-proposals`를 사용한다. 행사·날씨 수집, 정확한 열차 승차 시각 검증, HTML 프론트와의 API 연결은 미구현이다. AI 일정도 모든 조건을 검증한 상태가 아닌 partial로 표시한다.
+일반 대화용 TravelAgent는 아직 미연결이라 `/conversations/{id}/responses`는 503을 반환한다. 자연어 계획은 `/plan-proposals` 및 `/plans/{id}/revision-proposals`를 사용한다. 행사·날씨 수집, 정확한 열차 승차 시각 검증, 일반 정보 대화와 계획을 통합하는 에이전트 연결은 미구현이다. AI 일정도 모든 조건을 검증한 상태가 아닌 partial로 표시한다.
 
 AWS는 ECS/Fargate + RDS PostgreSQL + 비공개 S3를 고려했다. 로컬 파일/S3 어댑터와 IAM role 기반 SDK, RDS TLS 옵션을 제공한다. 실제 AWS 배포는 수행하지 않았다.
 

@@ -6,24 +6,24 @@ LLM은 **사진의 결측 정보 해석**과 **개인화 출사 일정 제안·�
 
 | 단계 | 입력과 처리 | 저장·출력 |
 |---|---|---|
-| 1. 사진 등록 | 로그인 사용자가 권리를 확인하고 JPEG/PNG/WebP 업로드. 최대 10MB·25MP. 재인코딩으로 EXIF 제거 | 사진 원본 메타데이터와 파일을 photos 및 로컬 볼륨/S3에 저장. 기본 draft |
-| 2. 결측 검사 | 카메라 좌표와 장소 연결이 모두 없으면 location 결측. capturedAt과 빛 상태가 없으면 lightCondition 결측 | 필요한 필드만 분석 작업에 기록. 모두 있으면 LLM 호출 생략 |
+| 1. 사진 등록 | 로그인 사용자가 권리를 확인하고 JPEG/PNG/WebP 업로드. 최대 10MB·25MP. 원본 EXIF의 촬영 날짜·시간·시간대·GPS를 구조화한 뒤 파일 내 EXIF 제거 | 사진 원본 메타데이터와 파일을 photos 및 로컬 볼륨/S3에 저장. 기본 draft |
+| 2. 결측 검사 | 카메라 좌표와 장소 연결이 모두 없으면 location 결측. 빛 상태가 없으면 lightCondition 결측. 촬영 시각이 없으면 timeOfDay 결측 | 필요한 필드만 분석 작업에 기록. 모두 있으면 LLM 호출 생략 |
 | 3. 이미지 분석 | Vision LLM에 사진·결측 항목·DB 장소 후보·허용 태그 전달. 최대 3개 장소 후보 | DB placeId, 시각적 근거, 모델이 평가한 신뢰도, 빛 상태, 태그, 한계 |
-| 4. 검증·분리 저장 | 존재하지 않는 장소·태그 제거. 결측이 아닌 위치·빛 제안 제거 | photo_analyses에 pending 저장. 원본 GPS/capturedAt 불변 |
+| 4. 검증·분리 저장 | 존재하지 않는 장소·태그 제거. 결측이 아닌 위치·빛 제안 제거 | photo_analyses와 photos.aiMetadata에 pending 저장. 추정 시간대·빛은 ai_estimated로 제공. 원본 GPS/capturedAt 불변 |
 | 5. 사용자 검토 | 후보 장소·태그·빛 상태를 선택해 수락 또는 거절. 분석 이후 직접 입력된 정보 우선 | 수락한 피사체 관계·태그·빛 상태만 user_confirmed_ai 출처로 반영 |
-| 6. 추천 활용 | 승인한 장소 연결·태그·빛 상태를 후보 검색과 플래너의 사진 맥락에 전달 | 사진 위치와 촬영 카메라 위치를 구분하고 AI 추정 고지 유지 |
+| 6. 추천 활용 | 출처 기반 장소 연결과 출처가 구분된 태그·추정 빛 상태를 후보 검색과 플래너에 전달 | 사진 위치와 촬영 카메라 위치를 구분하고 AI 추정 고지 유지 |
 
 - 빛 상태: `daylight / low_sun / twilight / night / indoor / unknown`.
 - 추론 신뢰도 0~1은 모델 자기평가이며 통계적으로 검증된 정확도가 아니다. 높은 점수여도 자동으로 사실 확정하지 않는다.
 - 일출·일몰을 구별할 근거가 부족하면 low_sun 또는 unknown. 정확한 촬영 연월일·분 단위 시간·카메라 GPS는 생성하지 않는다.
 - 피사체가 등대라는 것과 사진을 찍은 자리가 등대라는 것은 다르다. PhotoPlace는 subject 관계이며 촬영 지점 지도 핀으로 오용하지 않는다.
 - 이미지 해시당 같은 분석 작업은 재사용한다. 외부 임의 URL을 다운로드하지 않고 관리 중인 로컬/S3 이미지에만 Vision을 호출한다.
-- `NEAREAST_PHOTO_ANALYSIS_ENABLED=true`이면 새 업로드 시 자동 예약한다. 기존 seed 전체에 비용이 발생하는 일괄 분석은 자동 수행하지 않는다.
-- 사용자 사진이 외부 AI 공급자로 전송되는 처리임을 업로드 UI에 안내해야 한다. 현재 API는 권리 확인과 AI 추정 고지를 제공하며 UI 연동은 별도다.
+- `NEAREAST_PHOTO_ANALYSIS_ENABLED=true`이면 새 업로드 시 자동 예약한다. 기존 사진의 일괄 분석은 NearEast_Data/tools/photo_catalog에서 명시적으로 실행하며 결과를 seed에 담는다. 팀원의 seed 삽입 시 재분석 비용은 발생하지 않는다.
+- 사용자 사진이 외부 AI 공급자로 전송되는 처리임을 업로드 UI에 안내해야 한다. 업로드 UI와 사진 상세에 처리 및 추정 고지를 표시한다.
 
 ```text
 업로드 → 결측 검사 → 작업 큐 → Vision LLM → 후보 검증
-→ 추정 정보 별도 저장 → 사용자 검토 → 승인 정보만 추천에 반영
+→ 추정 시간대·빛을 표시 → 장소 후보는 사용자 검토 → 출처를 구분해 추천에 반영
 ```
 
 ## 2. 출사 일정 생성·자연어 수정
@@ -134,3 +134,7 @@ AWS에서는 같은 이미지를 API 서비스와 워커 서비스로 따로 실
 - 실제 검증: 로컬 Docker → 실제 OpenAI Vision/계획 → 실제 TMAP 차량 경로 → PostgreSQL 저장 → 자연어 체류 시간 변경 → 재확정·조회. 대중교통은 실제 역 간 조회를 별도 확인.
 - 모델의 장소 인식 정확도는 단일 사례 성공으로 보장하지 않는다. 평가용 정답 사진 묶음을 별도로 구축해 후보 적중률·unknown 비율·잘못 확정한 비율을 측정해야 한다.
 - [OpenAI 이미지 이해](https://developers.openai.com/api/docs/guides/images-vision), [구조화 응답](https://developers.openai.com/api/docs/guides/structured-outputs), [Astral 천문 계산](https://astral.readthedocs.io/en/latest/), [TMAP 대중교통 경로](https://transit.tmapmobility.com/docs/routes).
+
+## 촬영 메타데이터 정밀도
+
+`capturedDate`는 연·월·일 중 원본에 있는 정밀도만 보존하고 `capturedTime`은 원본 로컬 시각이다. 원본 시간대가 있을 때만 `capturedAt`을 확정한다. `captureEvidence`는 출처·원본·확인일을 보존한다. `aiMetadata.timeOfDay`와 근거·신뢰도는 원본 시각과 별개다. 사용자 수락·거절 상태도 함께 제공한다.
