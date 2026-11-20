@@ -23,6 +23,34 @@ docker compose exec backend python scripts/seed_data.py
 
 포트 변경은 `.env`의 NEAREAST_HTTP_PORT/NEAREAST_DB_PORT. 이 폴더에서 명령을 실행한다. 기존 프로젝트명 옵션을 붙이지 않는다.
 
+### 경로(TMAP) 사용법
+
+거리·시간은 TMAP 응답에서만 가져온다. 키는 환경변수 `NEAREAST_TMAP_API_KEY`(또는 `NEAREAST_TMAP_APP_KEY`)로만 받고, 백엔드에서만 호출한다.
+
+```bash
+# 담은 장소를 순서대로 잇는 도보 경로 (로그인 필요)
+curl -X POST localhost:8020/api/v1/routes -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"placeIds":["a","b","c"],"optimize":false}'
+```
+
+- 구간마다 `source`가 `tmap`(실제 경로) 또는 `straight_line`(직선거리, 경로 아님)이다. 직선 구간은 시간을 주지 않고, 하나라도 섞이면 `totalDurationSeconds`는 `null`이다.
+- 직선거리 2km를 넘는 구간은 TMAP을 부르지 않고 `travelHint: "drive"`로만 표시한다.
+- 키 오류·한도 초과·경로 없음이면 그 구간만 직선거리로 주고 `fallbackReason`에 코드를 남긴다. 키는 로그에 남기지 않는다.
+- `optimize: true`는 첫 장소를 고정하고 나머지 순서를 도보 시간 기준으로 다시 정한다.
+- 도보 경로는 `route_cache`에 저장해 같은 구간을 다시 호출하지 않는다. 장소 좌표가 바뀌면 새로 조회한다.
+
+데모 전에 사진이 연결된 장소와 역 사이의 도보 구간을 미리 저장해 둔다.
+
+```bash
+docker compose exec backend python scripts/warm_routes.py --dry-run   # 호출 수만 확인
+docker compose exec backend python scripts/warm_routes.py             # 실제 저장
+docker compose exec backend python scripts/warm_routes.py --limit 200 # 하루 한도에 맞춰 나눠 실행
+```
+
+결과의 `suspicious`는 도보 거리가 직선거리의 3배를 넘는 구간으로, 대개 장소 좌표가 잘못 찍힌 곳이다.
+
+Neary 일정에서는 직선거리 1km 이하 구간을 도보로 먼저 조회하고, 걷기 한도를 넘으면 요청한 이동수단으로 다시 조회한다.
+
 ## 구성
 
 ```text

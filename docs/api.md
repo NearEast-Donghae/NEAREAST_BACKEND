@@ -34,6 +34,7 @@
 | 계획 상세·교체·삭제 | GET, PUT, DELETE /plans/{id} |
 | 유효한 행사 | GET /events |
 | 외부 기능 연결 상태 | GET /capabilities |
+| 도보 경로 미리보기 | POST /routes `{placeIds, optimize}` (TMAP 보행자 경로, 실패·원거리 구간은 직선거리로 표시) |
 
 ## 프론트 연결 규칙
 

@@ -20,6 +20,11 @@ class RevisionRequest(InputDto):
     instruction: str = Field(min_length=1, max_length=4000)
 
 
+class RoutePreviewRequest(InputDto):
+    placeIds: list[str] = Field(min_length=2, max_length=12)
+    optimize: bool = False
+
+
 class PhotoChoice(InputDto):
     placeId: str
     photoId: str

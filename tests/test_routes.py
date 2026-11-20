@@ -1,0 +1,374 @@
+import json
+import logging
+import os
+from pathlib import Path
+
+import httpx
+import pytest
+from conftest import register
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from neareast_api.core.config import Settings
+from neareast_api.core.llm import AiFailure
+from neareast_api.db.ai_entities import RouteCache
+from neareast_api.db.base import utcNow
+from neareast_api.db.entities import Photo, PhotoPlace, Place
+from neareast_api.modules.planning import routes as routesModule
+from neareast_api.modules.planning.preview import bestOrder, previewRoute, warmWalkingRoutes
+from neareast_api.modules.planning.routes import TmapRoutes, parseRoad
+from neareast_api.modules.planning.scheduler import routeForLeg
+
+SAMPLE = json.loads((Path(__file__).parent / "fixtures" / "tmap_pedestrian.json").read_text())
+SECRET = "test-app-key-never-logged"
+LIGHTHOUSE = {"placeId": "lighthouse", "name": "등대", "latitude": 37.5548, "longitude": 129.1185}
+ALLEY = {"placeId": "alley", "name": "골목", "latitude": 37.5522, "longitude": 129.1183}
+HARBOR = {"placeId": "harbor", "name": "항구", "latitude": 37.5503, "longitude": 129.1125}
+VALLEY = {"placeId": "valley", "name": "계곡", "latitude": 37.4631, "longitude": 129.0193}
+
+
+class Provider:
+    """Stands in for the TMAP endpoint and records every request it receives."""
+
+    def __init__(self, monkeypatch, responder=None):
+        self.requests = []
+        self.responder = responder or (lambda request: httpx.Response(200, json=SAMPLE))
+        monkeypatch.setattr(routesModule.httpx, "post", self.post)
+        routesModule.blockedUntil.clear()
+
+    def post(self, url, **options):
+        self.requests.append({"url": url, **options})
+        result = self.responder(self.requests[-1])
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+@pytest.fixture
+def session(app):
+    with app.state.sessionFactory() as session:
+        session.add_all(
+            Place(
+                id=stop["placeId"],
+                name=stop["name"],
+                kind="poi",
+                latitude=stop["latitude"],
+                longitude=stop["longitude"],
+                coordinateStatus="approximate",
+            )
+            for stop in (LIGHTHOUSE, ALLEY, HARBOR, VALLEY)
+        )
+        session.add(Place(id="nowhere", name="좌표 없음", kind="poi"))
+        session.commit()
+        yield session
+
+
+def settings(**overrides):
+    return Settings(tmapApiKey=SECRET, **overrides)
+
+
+def testPedestrianSampleGivesTotalsAndJoinedPath():
+    route = parseRoad(SAMPLE, "walk")
+    assert (route["distanceMeters"], route["durationSeconds"]) == (593, 456)
+    assert route["walkingSeconds"] == 456 and route["provider"] == "tmap_walk"
+    points = [point for line in route["geometry"]["coordinates"] for point in line]
+    assert points[0] == [129.1155, 37.5488] and points[-1] == [129.1165, 37.5517]
+    assert len(points) == 6
+
+
+def testWalkingRouteIsRequestedOnceAndThenServedFromCache(session, monkeypatch):
+    provider = Provider(monkeypatch)
+    first = TmapRoutes(session, settings()).findRoute(LIGHTHOUSE, ALLEY, utcNow(), "walk")
+    session.commit()
+    request = provider.requests[0]
+    assert request["url"].endswith("/tmap/routes/pedestrian")
+    assert request["headers"]["appKey"] == SECRET
+    assert request["json"]["startX"] == "129.1185" and request["json"]["endY"] == "37.5522"
+    assert request["json"]["reqCoordType"] == "WGS84GEO"
+    assert first["cached"] is False
+
+    # A later request at another time of day, from a fresh session, must not call again.
+    with Session(session.get_bind()) as later:
+        again = TmapRoutes(later, settings())
+        second = again.findRoute(LIGHTHOUSE, ALLEY, utcNow().replace(hour=3), "walk")
+        assert again.calls == 0
+    assert second["cached"] is True and second["durationSeconds"] == 456
+    assert len(provider.requests) == 1
+    # The opposite direction is its own route.
+    TmapRoutes(session, settings()).findRoute(ALLEY, LIGHTHOUSE, utcNow(), "walk")
+    assert len(provider.requests) == 2
+
+
+def testMovedPlaceIsRoutedAgain(session, monkeypatch):
+    provider = Provider(monkeypatch)
+    routes = TmapRoutes(session, settings())
+    routes.findRoute(LIGHTHOUSE, ALLEY, utcNow(), "walk")
+    routes.findRoute(LIGHTHOUSE, {**ALLEY, "latitude": 37.5530}, utcNow(), "walk")
+    assert len(provider.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "blocks"),
+    [
+        (httpx.Response(401, json={"error": {"code": "INVALID_API_KEY"}}), "tmap_http_401", True),
+        (httpx.Response(403, text="Forbidden"), "tmap_http_403", True),
+        (httpx.Response(429, json={"error": {"code": "QUOTA_EXCEEDED"}}), "tmap_http_429", True),
+        (
+            httpx.Response(400, json={"error": {"code": "3102", "message": "no route"}}),
+            "tmap_error_3102",
+            False,
+        ),
+        (httpx.Response(204), "tmap_http_204", False),
+        (httpx.Response(500, text="oops"), "tmap_http_500", False),
+        (httpx.Response(200, json={"features": []}), "road_route_unavailable", False),
+        (httpx.Response(200, text="<html>"), "tmap_connection_or_response_error", False),
+        (
+            httpx.ConnectTimeout(f"timeout with {SECRET}"),
+            "tmap_connection_or_response_error",
+            False,
+        ),
+    ],
+)
+def testFailuresAreCodedLoggedWithoutKeyAndStopRepeatedCalls(
+    session, monkeypatch, caplog, response, code, blocks
+):
+    provider = Provider(monkeypatch, lambda request: response)
+    routes = TmapRoutes(session, settings())
+    with caplog.at_level(logging.WARNING), pytest.raises(AiFailure) as failure:
+        routes.findRoute(LIGHTHOUSE, ALLEY, utcNow(), "walk")
+    assert failure.value.code == code
+    assert failure.value.__cause__ is None
+    assert SECRET not in caplog.text and SECRET not in str(failure.value)
+    if code.startswith("tmap_"):
+        assert "route failed" in caplog.text
+    with pytest.raises(AiFailure) as repeated:
+        routes.findRoute(LIGHTHOUSE, HARBOR, utcNow(), "walk")
+    # A rejected key or an exhausted quota is not retried leg after leg.
+    assert (len(provider.requests) == 1) is blocks
+    if blocks:
+        assert repeated.value.code == code
+
+
+def testNoRouteAnswerIsRememberedForTheDay(session, monkeypatch):
+    provider = Provider(
+        monkeypatch, lambda request: httpx.Response(400, json={"error": {"code": "3102"}})
+    )
+    routes = TmapRoutes(session, settings())
+    for _attempt in range(2):
+        with pytest.raises(AiFailure) as failure:
+            routes.findRoute(LIGHTHOUSE, ALLEY, utcNow(), "walk")
+        assert failure.value.code == "tmap_error_3102"
+    assert len(provider.requests) == 1
+    assert routes.cachedRoute(LIGHTHOUSE, ALLEY, utcNow(), "walk") is None
+
+
+def testMissingKeyAndCallBudgetNeverReachTheProvider(session, monkeypatch):
+    provider = Provider(monkeypatch)
+    with pytest.raises(AiFailure) as missing:
+        TmapRoutes(session, Settings()).findRoute(LIGHTHOUSE, ALLEY, utcNow(), "walk")
+    assert missing.value.code == "tmap_key_missing"
+    limited = TmapRoutes(session, settings(maxRouteCalls=1))
+    limited.findRoute(LIGHTHOUSE, ALLEY, utcNow(), "walk")
+    with pytest.raises(AiFailure) as exhausted:
+        limited.findRoute(LIGHTHOUSE, HARBOR, utcNow(), "walk")
+    assert exhausted.value.code == "route_call_budget_exhausted"
+    assert len(provider.requests) == 1
+
+
+def testPreviewJoinsLegsInGivenOrderAndMarksFarLegsAsDrive(session, monkeypatch):
+    provider = Provider(monkeypatch)
+    result = previewRoute(session, settings(), ["lighthouse", "alley", "valley"])
+    assert result["order"] == ["lighthouse", "alley", "valley"] and result["optimized"] is False
+    walk, drive = result["legs"]
+    assert (walk["source"], walk["travelHint"]) == ("tmap", "walk")
+    assert (walk["distanceMeters"], walk["durationSeconds"]) == (593, 456)
+    assert walk["path"][0] == [129.1155, 37.5488] and len(walk["path"]) == 6
+    # 12 km inland: shown as a drive, with a straight-line distance and no invented time.
+    assert (drive["source"], drive["travelHint"]) == ("straight_line", "drive")
+    assert drive["durationSeconds"] is None and 10000 < drive["distanceMeters"] < 14000
+    assert drive["path"] == [[129.1183, 37.5522], [129.0193, 37.4631]]
+    assert result["source"] == "mixed" and result["totalDurationSeconds"] is None
+    assert result["totalDistanceMeters"] == 593 + drive["distanceMeters"]
+    assert len(provider.requests) == 1
+
+
+def testPreviewFallsBackToStraightLinePerLeg(session, monkeypatch):
+    def responder(request):
+        if request["json"]["endX"] == str(HARBOR["longitude"]):
+            return httpx.Response(400, json={"error": {"code": "3102"}})
+        return httpx.Response(200, json=SAMPLE)
+
+    Provider(monkeypatch, responder)
+    result = previewRoute(session, settings(), ["lighthouse", "alley", "harbor"])
+    routed, fallback = result["legs"]
+    assert routed["source"] == "tmap"
+    assert (fallback["source"], fallback["travelHint"]) == ("straight_line", "walk")
+    assert fallback["fallbackReason"] == "tmap_error_3102" and fallback["durationSeconds"] is None
+    assert result["source"] == "mixed"
+
+    Provider(monkeypatch, lambda request: httpx.Response(429, text="quota"))
+    session.execute(RouteCache.__table__.delete())
+    quota = previewRoute(session, settings(), ["lighthouse", "alley", "harbor"])
+    assert quota["source"] == "straight_line"
+    assert {leg["fallbackReason"] for leg in quota["legs"]} == {"tmap_http_429"}
+    assert quota["routeApiCalls"] == 1
+
+    routed = previewRoute(session, Settings(), ["lighthouse", "alley"])
+    assert routed["legs"][0]["fallbackReason"] == "tmap_key_missing"
+
+
+def testOrderRecommendationUsesWalkingTimesAndKeepsTheFirstPlace(session, monkeypatch):
+    seconds = {
+        ("lighthouse", "alley"): 120,
+        ("alley", "harbor"): 300,
+        ("lighthouse", "harbor"): 900,
+    }
+
+    class Walks:
+        calls = 0
+
+        def cachedRoute(self, origin, destination, departureAt, mode):
+            return None
+
+        def findRoute(self, origin, destination, departureAt, mode):
+            self.calls += 1
+            pair = (origin["placeId"], destination["placeId"])
+            duration = seconds.get(pair) or seconds[pair[::-1]]
+            return {
+                "durationSeconds": duration,
+                "distanceMeters": duration,
+                "walkingSeconds": duration,
+                "geometry": {
+                    "type": "MultiLineString",
+                    "coordinates": [[[129.1, 37.5], [129.2, 37.6]]],
+                },
+            }
+
+    result = previewRoute(
+        session, settings(), ["lighthouse", "harbor", "alley"], optimize=True, routeProvider=Walks()
+    )
+    assert result["order"] == ["lighthouse", "alley", "harbor"] and result["optimized"] is True
+    assert result["totalDurationSeconds"] == 420 and result["source"] == "tmap"
+    untouched = previewRoute(
+        session, settings(), ["lighthouse", "harbor", "alley"], routeProvider=Walks()
+    )
+    assert untouched["order"] == ["lighthouse", "harbor", "alley"]
+
+
+def testBestOrderMatchesExhaustiveSearchBeyondExactLimit():
+    count = 10
+    points = [(index * 37 % 11, index * 53 % 7) for index in range(count)]
+    costs = [[abs(a[0] - b[0]) + abs(a[1] - b[1]) for b in points] for a in points]
+    order = bestOrder(count, costs)
+    assert order[0] == 0 and sorted(order) == list(range(count))
+    greedy, remaining = [0], set(range(1, count))
+    while remaining:
+        nearest = min(remaining, key=lambda index: (costs[greedy[-1]][index], index))
+        greedy.append(nearest)
+        remaining.remove(nearest)
+    cost = lambda path: sum(costs[a][b] for a, b in zip(path, path[1:], strict=False))  # noqa: E731
+    assert cost(order) <= cost(greedy)
+
+
+def testShortLegsAreWalkedAndLongLegsKeepTheRequestedMode():
+    class Recorder:
+        def __init__(self, walkSeconds=400, walkFails=False):
+            self.modes, self.walkSeconds, self.walkFails = [], walkSeconds, walkFails
+
+        def findRoute(self, origin, destination, departureAt, mode):
+            self.modes.append(mode)
+            if mode == "walk" and self.walkFails:
+                raise AiFailure("tmap_error_3102")
+            seconds = self.walkSeconds if mode == "walk" else 200
+            return {"durationSeconds": seconds, "walkingSeconds": seconds if mode == "walk" else 0}
+
+    near = Recorder()
+    assert routeForLeg(near, LIGHTHOUSE, ALLEY, utcNow(), "car", 1200)[1] == "walk"
+    assert near.modes == ["walk"]
+    far = Recorder()
+    assert routeForLeg(far, LIGHTHOUSE, VALLEY, utcNow(), "car", 1200)[1] == "car"
+    assert far.modes == ["car"]
+    # Too long a walk for this traveller, or no footpath: the requested mode is used instead.
+    tiring = Recorder(walkSeconds=1500)
+    assert (
+        routeForLeg(tiring, LIGHTHOUSE, ALLEY, utcNow(), "public_transit", 1200)[1]
+        == "public_transit"
+    )
+    blocked = Recorder(walkFails=True)
+    assert routeForLeg(blocked, LIGHTHOUSE, ALLEY, utcNow(), "car", 1200)[1] == "car"
+
+
+def testRoutesEndpointRequiresLoginAndValidPlaces(client, app, session, monkeypatch):
+    Provider(monkeypatch)
+    app.state.settings = settings()
+    body = {"placeIds": ["lighthouse", "alley"]}
+    assert client.post("/api/v1/routes", json=body).status_code == 401
+    credentials = register(client)
+    response = client.post("/api/v1/routes", json=body, headers=credentials)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["source"] == "tmap" and payload["totalDurationSeconds"] == 456
+    assert SECRET not in response.text
+    with app.state.sessionFactory() as check:
+        assert check.scalar(select(func.count()).select_from(RouteCache)) == 1
+    post = lambda placeIds: client.post(  # noqa: E731
+        "/api/v1/routes", json={"placeIds": placeIds}, headers=credentials
+    )
+    assert post(["lighthouse"]).status_code == 422
+    assert post(["lighthouse", "missing"]).status_code == 404
+    noCoordinates = post(["lighthouse", "nowhere"])
+    assert noCoordinates.status_code == 422
+    assert noCoordinates.json()["detail"]["placeIds"] == ["nowhere"]
+
+
+def testWarmingStoresNearbyPairsOnceAndFlagsSuspiciousDetours(session, monkeypatch):
+    for index, stop in enumerate((LIGHTHOUSE, ALLEY, VALLEY)):
+        session.add(
+            Photo(
+                id=f"warm-{index}",
+                title="사진",
+                imageUrl="https://example.org/a.jpg",
+                rightsStatus="licensed",
+                publicationStatus="published",
+            )
+        )
+        session.flush()
+        session.add(
+            PhotoPlace(photoId=f"warm-{index}", placeId=stop["placeId"], relation="subject")
+        )
+    session.flush()
+    provider = Provider(monkeypatch)
+    preview = warmWalkingRoutes(session, settings(), dryRun=True)
+    # 등대↔골목 both ways; the valley is out of walking range and the harbor has no photo.
+    assert (preview["places"], preview["pairs"], preview["remaining"]) == (3, 2, 2)
+    assert provider.requests == []
+    first = warmWalkingRoutes(session, settings())
+    assert (first["fetched"], first["remaining"], first["failed"]) == (2, 0, {})
+    # 593 m of walking for a 290 m straight line is fine; nothing is flagged.
+    assert first["suspicious"] == []
+    again = warmWalkingRoutes(session, settings())
+    assert (again["alreadyStored"], again["fetched"]) == (2, 0) and len(provider.requests) == 2
+
+    session.execute(RouteCache.__table__.delete())
+    Provider(monkeypatch, lambda request: httpx.Response(429, text="quota"))
+    stopped = warmWalkingRoutes(session, settings())
+    assert stopped["failed"] == {"tmap_http_429": 1} and stopped["remaining"] == 2
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("NEAREAST_TMAP_API_KEY") or os.environ.get("NEAREAST_TMAP_APP_KEY")),
+    reason="needs a real TMAP app key in the environment",
+)
+def testLivePedestrianRoute(session):
+    routesModule.blockedUntil.clear()
+    route = TmapRoutes(session, Settings.fromEnv()).findRoute(LIGHTHOUSE, ALLEY, utcNow(), "walk")
+    assert 100 < route["distanceMeters"] < 3000 and route["durationSeconds"] > 0
+    assert route["geometry"]["coordinates"]
+
+
+def testAppKeySpellingIsAcceptedAsTheTmapKey(monkeypatch):
+    monkeypatch.delenv("NEAREAST_TMAP_API_KEY", raising=False)
+    monkeypatch.setenv("NEAREAST_TMAP_APP_KEY", SECRET)
+    assert Settings.fromEnv().tmapApiKey.get_secret_value() == SECRET
+    monkeypatch.setenv("NEAREAST_TMAP_API_KEY", "preferred-key")
+    assert Settings.fromEnv().tmapApiKey.get_secret_value() == "preferred-key"

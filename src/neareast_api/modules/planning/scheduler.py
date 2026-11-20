@@ -13,6 +13,24 @@ def proxyDistance(order, origin, destination):
     )
 
 
+# Nobody drives or takes a bus between two spots a few minutes apart on foot.
+SHORT_WALK_METERS = 1000
+WALKING_LIMIT_MINUTES = {"low": 20, "medium": 40, "high": 60}
+
+
+def routeForLeg(routes, origin, destination, departureAt, transportMode, walkingLimit):
+    """The leg's route and the mode actually used: on foot when the two places are close."""
+    if distanceMeters(origin, destination) <= SHORT_WALK_METERS:
+        try:
+            walk = routes.findRoute(origin, destination, departureAt, "walk")
+            if walk["walkingSeconds"] <= walkingLimit:
+                return walk, "walk"
+        except AiFailure:
+            # The requested mode still gets its chance; its own failure is the one reported.
+            pass
+    return routes.findRoute(origin, destination, departureAt, transportMode), transportMode
+
+
 def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, walkingLevel, routes):
     rankedOrders = sorted(
         permutations(spots), key=lambda order: proxyDistance(order, origin, destination)
@@ -24,14 +42,16 @@ def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, wal
     for order in options:
         clock, previous, stops, legs = startsAt, origin, [], []
         travelSeconds, walkSeconds = 0, 0
+        walkingLimit = WALKING_LIMIT_MINUTES[walkingLevel or "medium"] * 60
         try:
             for intent, candidate in order:
-                route = routes.findRoute(previous, candidate, clock, transportMode)
+                route, legMode = routeForLeg(
+                    routes, previous, candidate, clock, transportMode, walkingLimit
+                )
                 legArrival = clock + timedelta(seconds=route["durationSeconds"])
-                walkingLimit = {"low": 20, "medium": 40, "high": 60}[walkingLevel or "medium"] * 60
                 if route["walkingSeconds"] > walkingLimit:
                     raise AiFailure("walking_limit_exceeded")
-                bufferMinutes = 10 if transportMode == "public_transit" else 15
+                bufferMinutes = 5 if legMode == "walk" else 10 if legMode == "public_transit" else 15
                 arrival = legArrival + timedelta(minutes=bufferMinutes)
                 lighting = lightWindows(
                     candidate["latitude"], candidate["longitude"], startsAt.date()
@@ -55,7 +75,7 @@ def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, wal
                         "departureAt": clock.isoformat(),
                         "arrivalAt": legArrival.isoformat(),
                         "bufferMinutes": bufferMinutes,
-                        "mode": transportMode,
+                        "mode": legMode,
                     }
                 )
                 stops.append(
@@ -77,7 +97,9 @@ def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, wal
                 travelSeconds += route["durationSeconds"]
                 walkSeconds += route["walkingSeconds"]
                 clock, previous = departure, candidate
-            lastRoute = routes.findRoute(previous, destination, clock, transportMode)
+            lastRoute, lastMode = routeForLeg(
+                routes, previous, destination, clock, transportMode, walkingLimit
+            )
             if lastRoute["walkingSeconds"] > walkingLimit:
                 raise AiFailure("walking_limit_exceeded")
             lastArrival = clock + timedelta(seconds=lastRoute["durationSeconds"], minutes=10)
@@ -93,7 +115,7 @@ def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, wal
                         clock + timedelta(seconds=lastRoute["durationSeconds"])
                     ).isoformat(),
                     "bufferMinutes": 10,
-                    "mode": transportMode,
+                    "mode": lastMode,
                 }
             )
             feasible.append(

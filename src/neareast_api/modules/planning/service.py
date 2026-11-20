@@ -318,7 +318,7 @@ def confirmProposal(session, user, jobId, payload):
             PlanLeg(
                 planId=plan.id,
                 position=position,
-                mode="car" if leg["mode"] == "car" else "transfer",
+                mode=leg["mode"] if leg["mode"] in {"car", "walk"} else "transfer",
                 durationSeconds=leg["durationSeconds"],
                 distanceMeters=leg["distanceMeters"],
                 geometry=leg["geometry"],

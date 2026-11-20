@@ -1,0 +1,102 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {"type": "Point", "coordinates": [129.1155, 37.5488]},
+      "properties": {
+        "totalDistance": 593,
+        "totalTime": 456,
+        "index": 0,
+        "pointIndex": 0,
+        "name": "",
+        "description": "보행자도로를 따라 120m 이동",
+        "direction": "",
+        "nearPoiName": "",
+        "nearPoiX": "0.0",
+        "nearPoiY": "0.0",
+        "intersectionName": "",
+        "facilityType": "11",
+        "facilityName": "",
+        "turnType": 200,
+        "pointType": "SP"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [[129.1155, 37.5488], [129.1158, 37.5495], [129.1160, 37.5499]]
+      },
+      "properties": {
+        "index": 1,
+        "lineIndex": 0,
+        "name": "",
+        "description": ", 120m",
+        "distance": 120,
+        "time": 92,
+        "roadType": 21,
+        "categoryRoadType": 0,
+        "facilityType": "11",
+        "facilityName": ""
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {"type": "Point", "coordinates": [129.1160, 37.5499]},
+      "properties": {
+        "index": 2,
+        "pointIndex": 1,
+        "name": "",
+        "description": "좌회전 후 473m 이동",
+        "direction": "",
+        "nearPoiName": "",
+        "nearPoiX": "0.0",
+        "nearPoiY": "0.0",
+        "intersectionName": "",
+        "facilityType": "11",
+        "facilityName": "",
+        "turnType": 12,
+        "pointType": "GP"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [[129.1160, 37.5499], [129.1163, 37.5508], [129.1165, 37.5517]]
+      },
+      "properties": {
+        "index": 3,
+        "lineIndex": 1,
+        "name": "",
+        "description": ", 473m",
+        "distance": 473,
+        "time": 364,
+        "roadType": 21,
+        "categoryRoadType": 0,
+        "facilityType": "11",
+        "facilityName": ""
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {"type": "Point", "coordinates": [129.1165, 37.5517]},
+      "properties": {
+        "index": 4,
+        "pointIndex": 2,
+        "name": "",
+        "description": "도착",
+        "direction": "",
+        "nearPoiName": "",
+        "nearPoiX": "0.0",
+        "nearPoiY": "0.0",
+        "intersectionName": "",
+        "facilityType": "",
+        "facilityName": "",
+        "turnType": 201,
+        "pointType": "EP"
+      }
+    }
+  ]
+}
