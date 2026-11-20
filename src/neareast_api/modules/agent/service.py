@@ -11,7 +11,7 @@ from neareast_api.db.ai_entities import AiJob
 from neareast_api.db.base import asUtc, utcNow
 from neareast_api.db.entities import Conversation, Message, PlanStop, User
 from neareast_api.modules.agent.loop import TURN_BUDGET_SECONDS, runAgent
-from neareast_api.modules.agent.search import getIndex
+from neareast_api.modules.agent.search import getIndex, spotsOnTheWay
 from neareast_api.modules.agent.tools import MAX_TRIP_PHOTOS, ToolContext, latestPlan, tripSummary
 from neareast_api.modules.planning.lighting import KST
 from neareast_api.modules.preferences.service import getPreferences
@@ -169,7 +169,7 @@ def hourMinute(value):
     return moment.astimezone(KST).strftime("%m-%d %H:%M")
 
 
-def proposalState(session, user, jobId):
+def proposalState(session, user, jobId, index=None):
     job = session.get(AiJob, jobId) if jobId else None
     if job is None or job.userId != user.id or job.kind != "travel_plan":
         return None
@@ -184,15 +184,31 @@ def proposalState(session, user, jobId):
         else:
             summary["feasible"] = bool(result.get("feasible"))
             summary["title"] = result.get("title")
+            days = result.get("days", [])
             summary["stops"] = [
                 {
                     "name": stop["name"],
                     "arrival": hourMinute(stop["arrivalAt"]),
                     "departure": hourMinute(stop["departureAt"]),
                 }
-                for day in result.get("days", [])
+                for day in days
                 for stop in day.get("stops", [])
             ][:STATE_STOPS]
+            # Hours kept free for a meal; the restaurant is the traveller's choice.
+            summary["meals"] = [
+                {"label": item["label"], "from": hourMinute(item["startsAt"])}
+                for day in days
+                for item in day.get("breaks", [])
+            ]
+            if any(day.get("mealBreaksOmitted") for day in days):
+                summary["mealBreaksOmitted"] = True
+            if index is not None:
+                summary["onTheWay"] = [
+                    {"name": item["name"], "between": item["between"]}
+                    for item in spotsOnTheWay(
+                        index, [stop["placeId"] for day in days for stop in day.get("stops", [])]
+                    )
+                ]
     return summary
 
 
@@ -241,7 +257,9 @@ def buildState(session, context, earlier):
         },
         "tastes": list(dict.fromkeys(tastes))[:5],
         "lastResults": lastResults(earlier),
-        "proposal": proposalState(session, context.user, context.state.get("proposalJobId")),
+        "proposal": proposalState(
+            session, context.user, context.state.get("proposalJobId"), context.index
+        ),
         "plan": planState(session, context),
     }
 

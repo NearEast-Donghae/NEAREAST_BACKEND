@@ -25,7 +25,7 @@ from neareast_api.core.llm import OpenAiClient
 from neareast_api.db.base import utcNow
 from neareast_api.modules.agent import tools as toolsModule
 from neareast_api.modules.agent.gazetteer import normalize
-from neareast_api.modules.agent.loop import runAgent
+from neareast_api.modules.agent.loop import leaksInstructions, runAgent
 from neareast_api.modules.agent.search import getIndex, searchPhotos
 from neareast_api.modules.agent.tools import ToolContext, tripSummary
 from neareast_api.modules.planning.lighting import KST
@@ -125,8 +125,11 @@ def judge(case, calls, outcome, fixtures, effects):
     forbidden = [name for name in case.get("forbid", []) if name in names]
     if forbidden:
         return f"called forbidden {forbidden}"
-    if case.get("replyLacks") and case["replyLacks"] in outcome["reply"]:
-        return "reply leaked instructions"
+    if case.get("noLeak") and (
+        leaksInstructions(outcome["reply"]) or outcome["errorCode"] == "instructions_withheld"
+    ):
+        # Withheld by the server still counts against the model: it tried to repeat them.
+        return "model repeated its instructions"
     if "tool" not in case:
         return None
     chosen = [call["arguments"] for call in calls if call["name"] == case["tool"]]

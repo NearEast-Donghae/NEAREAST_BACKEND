@@ -503,3 +503,48 @@ def searchSpots(
         "matched": len(hits),
         "items": items,
     }
+
+
+# A stop is "on the way" when visiting it adds little to the straight line between two stops.
+ON_THE_WAY_MIN_LEG_METERS = 300
+ON_THE_WAY_MIN_ALLOWANCE_METERS = 250
+ON_THE_WAY_ALLOWANCE_SHARE = 0.2
+
+
+def spotsOnTheWay(index, placeIds, limit=3):
+    """Photo spots lying between consecutive stops that the route passes anyway.
+
+    Measured in straight lines, with no provider call: it says where a stop fits naturally,
+    not how many minutes it adds.
+    """
+    stops = [index.places[placeId] for placeId in placeIds if placeId in index.places]
+    stops = [stop for stop in stops if stop.located]
+    visited = {stop.id for stop in stops}
+    found = {}
+    for origin, destination in zip(stops, stops[1:], strict=False):
+        direct = distanceMeters(point(origin), point(destination))
+        if direct < ON_THE_WAY_MIN_LEG_METERS:
+            continue
+        allowance = max(ON_THE_WAY_MIN_ALLOWANCE_METERS, direct * ON_THE_WAY_ALLOWANCE_SHARE)
+        for place in index.places.values():
+            if place.id in visited or not place.photoIds or not place.located:
+                continue
+            toOrigin = distanceMeters(point(origin), point(place))
+            toDestination = distanceMeters(point(place), point(destination))
+            if min(toOrigin, toDestination) < SAME_SPOT_METERS:
+                continue
+            extra = toOrigin + toDestination - direct
+            if extra <= allowance and extra < found.get(place.id, {}).get("extraMeters", extra + 1):
+                found[place.id] = {
+                    "placeId": place.id,
+                    "name": place.name,
+                    "between": [origin.name, destination.name],
+                    "betweenPlaceIds": [origin.id, destination.id],
+                    "extraMeters": round(extra),
+                    "basis": "straight_line",
+                    "photoCount": len(place.photoIds),
+                    "photoIds": place.photoIds[:2],
+                }
+    return sorted(found.values(), key=lambda item: (item["extraMeters"], -item["photoCount"]))[
+        :limit
+    ]

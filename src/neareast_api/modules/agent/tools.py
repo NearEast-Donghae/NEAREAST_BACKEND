@@ -11,7 +11,7 @@ from neareast_api.core.llm import AiFailure, strictSchema
 from neareast_api.db.base import utcNow
 from neareast_api.db.entities import Photo, TravelPlan
 from neareast_api.modules.agent.gazetteer import parseRadius, parseScope
-from neareast_api.modules.agent.search import searchPhotos, searchSpots
+from neareast_api.modules.agent.search import searchPhotos, searchSpots, spotsOnTheWay
 from neareast_api.modules.catalog.similarity import similarPhotos
 from neareast_api.modules.planning.dto import ProposalRequest, RevisionRequest
 from neareast_api.modules.planning.lighting import KST, lightWindows
@@ -543,10 +543,12 @@ def previewRouteTool(context, arguments):
         mode=arguments.mode,
     )
     names = {place.id: place.name for place in places}
+    onTheWay = spotsOnTheWay(context.index, result["order"])
     context.cards.append(
         {
             "type": "route",
             **result,
+            "onTheWay": onTheWay,
             "places": [
                 {
                     "placeId": placeId,
@@ -577,6 +579,11 @@ def previewRouteTool(context, arguments):
         "totalDistanceMeters": result["totalDistanceMeters"],
         "totalDurationSeconds": result["totalDurationSeconds"],
         "source": result["source"],
+        # Places with photos that lie between two stops anyway. extraMeters is straight-line.
+        "onTheWay": [
+            {"name": item["name"], "between": item["between"], "photoCount": item["photoCount"]}
+            for item in onTheWay
+        ],
     }
 
 

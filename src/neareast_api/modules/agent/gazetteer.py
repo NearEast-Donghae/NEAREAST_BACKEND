@@ -279,6 +279,18 @@ class Gazetteer:
         ]
 
     def resolve(self, text):
+        query = normalize(text)
+        if query not in self.keys:
+            # "동해 전망대" is "전망대" said with the city in front; the city adds nothing to it.
+            for city in sorted(CITY_NAMES, key=len, reverse=True):
+                inner = query[len(city) :]
+                if query.startswith(city) and len(inner) >= MIN_PARTIAL_LENGTH:
+                    resolution = self.resolveName(inner)
+                    if resolution.status != "unknown":
+                        return resolution
+        return self.resolveName(text)
+
+    def resolveName(self, text):
         ranked = self.candidates(text)
         if not ranked:
             return Resolution("unknown")
