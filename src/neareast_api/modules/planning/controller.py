@@ -1,17 +1,41 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from neareast_api.core.dependencies import currentUser, getSession
 from neareast_api.core.repository import record, requireOwner
 from neareast_api.db.ai_entities import AiJob
 from neareast_api.db.entities import TravelPlan, User
-from neareast_api.modules.planning.dto import Confirmation, ProposalRequest, RevisionRequest
+from neareast_api.modules.planning.dto import (
+    Confirmation,
+    ProposalRequest,
+    RevisionRequest,
+    RoutePreviewRequest,
+)
 from neareast_api.modules.planning.lighting import lightWindows
+from neareast_api.modules.planning.preview import previewRoute
 from neareast_api.modules.planning.service import confirmProposal, createProposal
 
 router = APIRouter(tags=["AI photography plans"])
+
+
+@router.post("/routes")
+def previewTripRoute(
+    payload: RoutePreviewRequest,
+    request: Request,
+    user: User = Depends(currentUser),
+    session: Session = Depends(getSession),
+):
+    """Legs between places in the given order; distance and time come only from TMAP."""
+    return previewRoute(
+        session,
+        request.app.state.settings,
+        payload.placeIds,
+        payload.optimize,
+        mode=payload.mode,
+        departureAt=payload.departureAt,
+    )
 
 
 @router.post("/plan-proposals", status_code=202)

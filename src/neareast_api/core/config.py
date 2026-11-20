@@ -39,4 +39,7 @@ class Settings(BaseModel):
             envName = "NEAREAST_" + re.sub(r"(?<!^)(?=[A-Z])", "_", fieldName).upper()
             if envName in os.environ:
                 values[fieldName] = os.environ[envName]
+        # TMAP's console calls the credential an "appKey"; both spellings are accepted.
+        if not values.get("tmapApiKey") and os.environ.get("NEAREAST_TMAP_APP_KEY"):
+            values["tmapApiKey"] = os.environ["NEAREAST_TMAP_APP_KEY"]
         return cls.model_validate(values)
