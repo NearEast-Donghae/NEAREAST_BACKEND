@@ -214,3 +214,38 @@ class OpenAiClient:
             raise AiFailure("openai_schema_validation_failed") from None
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             raise AiFailure("openai_response_or_connection_error") from None
+
+    def embed(self, texts, model, dimensions, timeoutSeconds=None):
+        """Embedding vectors for the given texts, in order, with the tokens it cost."""
+        key = self.settings.openaiApiKey.get_secret_value()
+        if not key:
+            raise AiFailure("openai_key_missing")
+        try:
+            response = httpx.post(
+                "https://api.openai.com/v1/embeddings",
+                headers={"Authorization": "Bearer " + key},
+                json={
+                    "model": model,
+                    "input": texts,
+                    "dimensions": dimensions,
+                    "encoding_format": "float",
+                },
+                timeout=timeoutSeconds or self.settings.aiTimeoutSeconds,
+            )
+            if response.status_code == 429:
+                raise AiFailure("openai_quota_or_rate_limit")
+            if response.status_code >= 400:
+                raise AiFailure(f"openai_http_{response.status_code}")
+            payload = response.json()
+            rows = sorted(payload["data"], key=lambda row: row["index"])
+            vectors = [[float(value) for value in row["embedding"]] for row in rows]
+            if len(vectors) != len(texts) or any(len(vector) != dimensions for vector in vectors):
+                raise AiFailure("openai_embedding_shape_mismatch")
+            return {
+                "vectors": vectors,
+                "tokens": int((payload.get("usage") or {}).get("total_tokens") or 0),
+            }
+        except httpx.TimeoutException:
+            raise AiFailure("openai_timeout") from None
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            raise AiFailure("openai_response_or_connection_error") from None

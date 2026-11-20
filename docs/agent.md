@@ -89,7 +89,23 @@ POST /api/v1/conversations/{conversationId}/turns
 - **담기·비우기**: 도구를 호출하지 않고 "담았어요"라고 답하면 한 번 더 확인시킨다.
 - **거리·시간**: TMAP 응답이나 저장된 값만 쓴다. 직선거리 구간에는 시간이 없다.
 
-## 6. 설정
+## 6. 의미 기반 검색 (임베딩)
+
+사진마다 설명과 태그를 벡터로 만들어 두고, `search_photos`의 장면 묘사(`query`)와 `similar_photos`에서 뜻이 가까운 사진을 찾는다.
+
+```bash
+docker compose exec backend python scripts/embed_photos.py --dry-run   # 몇 장을 만들지만 확인
+docker compose exec backend python scripts/embed_photos.py             # 새로 생겼거나 설명이 바뀐 사진만 생성
+```
+
+- **넣는 글**: AI 설명과 태그 이름이다. 장소의 고유 이름은 빼고 종류만 남긴다("묵호등대" → "등대", "묵호역" → "기차역"). 위치 검색은 좌표로 하고, 이름을 남기면 같은 장소 사진끼리만 닮아 보이기 때문이다.
+- **낱말·태그 검색과 합친다**: 임베딩 점수는 그 검색어의 평균 점수보다 얼마나 높은지로 본다. 뜻만으로 찾은 사진은 그 차이가 뚜렷할 때만 결과에 넣고, 약한 차이는 이미 낱말이나 태그로 찾은 사진의 순서를 바꾸는 데만 쓴다. 관련 없는 검색어("우주선")가 엉뚱한 사진을 끌어오지 않게 하기 위해서다.
+- **없어도 동작한다**: 임베딩을 만들지 않았거나 검색어 임베딩 호출이 실패하면 낱말·태그 검색만으로 답한다.
+- **닮은 사진**: 임베딩이 있으면 뜻(60%)과 겹치는 태그(40%)로 고르고, 한 장소는 최대 2장만 넣는다. 없으면 기존 방식(낱말·태그)으로 고른다.
+- **저장**: `photo_embeddings` 테이블(마이그레이션 0006)에 사진당 한 줄. pgvector 없이 JSON으로 저장하고 서버 메모리에서 비교한다. 606장 기준 검색 한 번의 비교는 0.02초다.
+- **비용**: 606장 전체 생성에 약 52,000토큰, 7초. 검색어 하나는 수십 토큰이고 같은 검색어는 다시 호출하지 않는다.
+
+## 7. 설정
 
 | 변수 | 기본 | 뜻 |
 |---|---|---|
@@ -97,10 +113,12 @@ POST /api/v1/conversations/{conversationId}/turns
 | `NEAREAST_AGENT_MODEL` | 빈 값 | 대화용 모델. 비우면 `NEAREAST_AI_MODEL`을 쓴다. |
 | `NEAREAST_AGENT_TURNS_PER_MINUTE` | 10 | 사용자별 분당 턴 수 |
 | `NEAREAST_AGENT_TURNS_PER_DAY` | 300 | 사용자별 하루 턴 수 |
+| `NEAREAST_EMBEDDING_MODEL` | `text-embedding-3-large` | 임베딩 모델. 바꾸면 `embed_photos.py`를 다시 돌려야 한다. |
+| `NEAREAST_EMBEDDING_DIMENSIONS` | 1024 | 벡터 크기 |
 
 대화 상태(담은 사진, 진행 중 턴, 최근 일정 제안)는 `conversations.agentState`에 저장한다. 턴마다 호출한 도구, 걸린 시간, 토큰 수는 `ai_jobs.result.trace`에 남는다.
 
-## 7. 평가
+## 8. 평가
 
 `scripts/agent_eval_cases.json`의 발화 46개를 실제 모델로 돌려 도구 선택을 채점한다. 검색은 실제 카탈로그를 읽고, 일정 생성과 TMAP 호출은 대역으로 바꿔 아무것도 쓰지 않는다.
 

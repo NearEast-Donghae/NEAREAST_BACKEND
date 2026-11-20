@@ -63,3 +63,16 @@ class RouteCache(Base):
     payload = Column(DOCUMENT, nullable=False)
     fetchedAt = Column(DateTime(timezone=True), nullable=False, default=utcNow)
     validUntil = Column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class PhotoEmbedding(Base):
+    """The meaning of a photo's description as a vector, for search by what a scene is like."""
+
+    __tablename__ = "photo_embeddings"
+    photoId = Column(ForeignKey("photos.id", ondelete="CASCADE"), primary_key=True)
+    model = Column(String(80), nullable=False)
+    dimensions = Column(Integer, nullable=False)
+    # Hash of the embedded text and model: a changed description is embedded again.
+    textHash = Column(String(64), nullable=False)
+    vector = Column(DOCUMENT, nullable=False)
+    createdAt = Column(DateTime(timezone=True), nullable=False, default=utcNow)
