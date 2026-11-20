@@ -97,6 +97,31 @@ def restoreDateTimes(table, values):
     return values
 
 
+# Positions given by the team: four stations and Mukho harbour (poi_tourapi_129588). The seed has
+# none for three of the stations, and without one a station cannot start or end a route.
+# The same values are in migration 0007.
+FIXED_COORDINATES = {
+    "station_mangsang": (37.5873815437722, 129.097276846293),
+    "station_mukho": (37.546823983577326, 129.1076923125885),
+    "station_chuam": (37.47853608536803, 129.15724669712912),
+    "station_mukhohang": (37.5396716735384, 129.112005881076),
+    "poi_tourapi_129588": (37.5497974287221, 129.11239125626),
+}
+
+
+def applyFixedCoordinates(session):
+    from neareast_api.db.entities import Place
+
+    for placeId, (latitude, longitude) in FIXED_COORDINATES.items():
+        place = session.get(Place, placeId)
+        if place is not None:
+            place.latitude, place.longitude, place.coordinateStatus = (
+                latitude,
+                longitude,
+                "verified",
+            )
+
+
 def applyPhotoUpdates(session, updates):
     from neareast_api.db.entities import Photo
 
@@ -169,6 +194,7 @@ def importSeed(session, seedPath, storage, dryRun=False):
                 raise ValueError(f"Unknown columns in {table.name}")
             # Re-running a seed never overwrites later moderation or editorial corrections.
             session.execute(insert(table).values(**values).on_conflict_do_nothing())
+    applyFixedCoordinates(session)
     updateReport = applyPhotoUpdates(session, payload.get("photoUpdates", []))
     if not existing:
         session.add(
