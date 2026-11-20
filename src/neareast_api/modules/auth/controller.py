@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
 from neareast_api.api.dto import ProfileResponse, SessionResponse
-from neareast_api.core.dependencies import bearer, currentUser, getSession
+from neareast_api.core.dependencies import DatabaseSession, bearer, currentUser
 from neareast_api.core.repository import record
 from neareast_api.core.security import hashToken
 from neareast_api.db.entities import AuthSession, User
@@ -16,12 +16,12 @@ logger = logging.getLogger(__name__)
 
 
 @router.post("/users", status_code=201, response_model=UserResponse)
-def signup(payload: SignupRequest, session: Session = Depends(getSession)):
+def signup(payload: SignupRequest, session: Session = DatabaseSession):
     return service.createUser(session, payload)
 
 
 @router.post("/sessions", status_code=201, response_model=SessionResponse)
-def login(payload: LoginRequest, request: Request, session: Session = Depends(getSession)):
+def login(payload: LoginRequest, request: Request, session: Session = DatabaseSession):
     return service.createSession(session, payload, request.app.state.settings)
 
 
@@ -29,7 +29,7 @@ def login(payload: LoginRequest, request: Request, session: Session = Depends(ge
 def logout(
     user: User = Depends(currentUser),
     credentials=Depends(bearer),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     session.delete(session.get(AuthSession, hashToken(credentials.credentials)))
     return Response(status_code=204)
@@ -48,7 +48,7 @@ def updateProfile(payload: ProfileUpdate, user: User = Depends(currentUser)):
 
 @router.delete("/users/me", status_code=204)
 def deleteAccount(
-    request: Request, user: User = Depends(currentUser), session: Session = Depends(getSession)
+    request: Request, user: User = Depends(currentUser), session: Session = DatabaseSession
 ):
     userId = user.id
     storageKeys = service.deleteUser(session, user)

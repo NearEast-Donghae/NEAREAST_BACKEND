@@ -3,7 +3,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from neareast_api.api.dto import RecommendationResponse
-from neareast_api.core.dependencies import currentUser, getSession
+from neareast_api.core.dependencies import DatabaseSession, currentUser
 from neareast_api.db.entities import OnboardingSelection, Photo, PhotoTag, User, UserPreference
 from neareast_api.modules.catalog.dto import OnboardingRequest, PreferenceRequest
 from neareast_api.modules.catalog.service import photoResponses
@@ -13,7 +13,7 @@ router = APIRouter(tags=["Preferences"])
 
 
 @router.get("/users/me/onboarding")
-def getOnboarding(user: User = Depends(currentUser), session: Session = Depends(getSession)):
+def getOnboarding(user: User = Depends(currentUser), session: Session = DatabaseSession):
     return {
         "completedAt": user.onboardingCompletedAt,
         "photoIds": list(
@@ -28,13 +28,13 @@ def getOnboarding(user: User = Depends(currentUser), session: Session = Depends(
 def putOnboarding(
     payload: OnboardingRequest,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     return service.updateOnboarding(session, user, payload.photoIds)
 
 
 @router.get("/users/me/preferences")
-def getPreferences(user: User = Depends(currentUser), session: Session = Depends(getSession)):
+def getPreferences(user: User = Depends(currentUser), session: Session = DatabaseSession):
     return {"items": service.getPreferences(session, user.id)}
 
 
@@ -42,7 +42,7 @@ def getPreferences(user: User = Depends(currentUser), session: Session = Depends
 def putPreferences(
     payload: PreferenceRequest,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     return service.updateExplicitPreferences(session, user, payload.preferences)
 
@@ -53,7 +53,7 @@ def recommendPhotos(
     limit: int = Query(default=30, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     explicitWeight = func.max(
         case((UserPreference.origin == "explicit", UserPreference.weight), else_=None)

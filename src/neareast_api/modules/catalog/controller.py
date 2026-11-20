@@ -24,7 +24,7 @@ from neareast_api.api.dto import (
     SourceResponse,
     TagResponse,
 )
-from neareast_api.core.dependencies import currentUser, getSession, optionalUser
+from neareast_api.core.dependencies import DatabaseSession, currentUser, optionalUser
 from neareast_api.core.repository import record, requireEntity
 from neareast_api.db.base import asUtc, utcNow
 from neareast_api.db.entities import (
@@ -47,7 +47,7 @@ router = APIRouter(tags=["Catalog"])
 
 
 @router.get("/tags", response_model=ItemList[TagResponse])
-def listTags(session: Session = Depends(getSession)):
+def listTags(session: Session = DatabaseSession):
     return {
         "items": [
             record(tag) for tag in session.scalars(select(Tag).order_by(Tag.dimension, Tag.id))
@@ -66,7 +66,7 @@ def listPlaces(
     north: float | None = Query(default=None, ge=-90, le=90),
     limit: int = Query(default=40, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     query = select(Place)
     if kind:
@@ -93,12 +93,12 @@ def listPlaces(
 
 
 @router.get("/places/{placeId}", response_model=PlaceResponse)
-def getPlace(placeId: str, session: Session = Depends(getSession)):
+def getPlace(placeId: str, session: Session = DatabaseSession):
     return service.placeResponse(session, requireEntity(session, Place, placeId))
 
 
 @router.get("/places/{placeId}/sources", response_model=ItemList[SourceResponse])
-def getPlaceSources(placeId: str, session: Session = Depends(getSession)):
+def getPlaceSources(placeId: str, session: Session = DatabaseSession):
     requireEntity(session, Place, placeId)
     sources = session.scalars(
         select(Source)
@@ -119,7 +119,7 @@ def listPhotos(
     limit: int = Query(default=30, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     user: User | None = Depends(optionalUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     query = select(Photo)
     if not mine:
@@ -169,7 +169,7 @@ async def uploadPhoto(
     title: str = Form(min_length=1, max_length=200),
     rightsConfirmed: bool = Form(False),
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     from starlette.concurrency import run_in_threadpool
 
@@ -190,15 +190,13 @@ def listSimilarPhotos(
     photoId: list[str] = Query(min_length=1, max_length=30),
     limit: int = Query(default=12, ge=1, le=50),
     user: User | None = Depends(optionalUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     """Photos that look alike: same subjects, composition and mood, regardless of place."""
     for seedId in dict.fromkeys(photoId):
         service.requirePhoto(session, seedId, user)
     # Recommendations only ever show published photos, never another member's drafts.
-    matches = similarity.similarPhotos(
-        session, photoId, service.visiblePhotoFilter(None), limit
-    )
+    matches = similarity.similarPhotos(session, photoId, service.visiblePhotoFilter(None), limit)
     responses = service.photoResponses(session, [match["photo"] for match in matches], user)
     return {
         "items": [
@@ -209,7 +207,7 @@ def listSimilarPhotos(
 
 @router.get("/photos/{photoId}", response_model=PhotoResponse)
 def getPhoto(
-    photoId: str, user: User | None = Depends(optionalUser), session: Session = Depends(getSession)
+    photoId: str, user: User | None = Depends(optionalUser), session: Session = DatabaseSession
 ):
     return service.photoResponses(session, [service.requirePhoto(session, photoId, user)], user)[0]
 
@@ -219,7 +217,7 @@ def updatePhoto(
     photoId: str,
     payload: PhotoUpdate,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     photo = service.requirePhoto(session, photoId, user, ownerOnly=True)
     return service.photoResponses(session, [service.updatePhoto(session, photo, payload)], user)[0]
@@ -227,7 +225,7 @@ def updatePhoto(
 
 @router.delete("/photos/{photoId}", status_code=204)
 def deletePhoto(
-    photoId: str, user: User = Depends(currentUser), session: Session = Depends(getSession)
+    photoId: str, user: User = Depends(currentUser), session: Session = DatabaseSession
 ):
     photo = service.requirePhoto(session, photoId, user, ownerOnly=True)
     # Retain the original for restore/audit; all public reads check publication status.
@@ -240,7 +238,7 @@ def getPhotoImage(
     photoId: str,
     request: Request,
     user: User | None = Depends(optionalUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     photo = service.requirePhoto(session, photoId, user)
     storage = request.app.state.mediaStorage
@@ -266,7 +264,7 @@ def listEvents(
     includeStale: bool = False,
     limit: int = Query(default=30, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     now = utcNow()
     query = select(Event).where(Event.status == "confirmed", Event.endsAt > now)

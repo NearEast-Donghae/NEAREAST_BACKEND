@@ -1,7 +1,7 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from sqlalchemy.orm import Session
 
-from neareast_api.core.dependencies import currentUser, getSession
+from neareast_api.core.dependencies import DatabaseSession, currentUser
 from neareast_api.db.entities import User
 from neareast_api.modules.agent import service
 from neareast_api.modules.agent.dto import TurnRequest
@@ -16,7 +16,7 @@ def createTurn(
     request: Request,
     background: BackgroundTasks,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     """Sends a message to Neary. The answer is produced in the background: poll the turn."""
     turn, created = service.createTurn(
@@ -41,6 +41,6 @@ def getTurn(
     conversationId: str,
     turnId: str,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     return service.getTurn(session, user, conversationId, turnId)
