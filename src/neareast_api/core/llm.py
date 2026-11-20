@@ -32,8 +32,18 @@ def strictSchema(model):
 class OpenAiClient:
     def __init__(self, settings):
         self.settings = settings
+        # Tokens of the most recent call, for batch jobs that report what they spent.
+        self.lastUsage = {"inputTokens": 0, "outputTokens": 0}
 
-    def generate(self, responseModel, instructions, context, imageUrl=None):
+    def generate(
+        self,
+        responseModel,
+        instructions,
+        context,
+        imageUrl=None,
+        imageDetail="high",
+        temperature=None,
+    ):
         key = self.settings.openaiApiKey.get_secret_value()
         if not key:
             raise AiFailure("openai_key_missing")
@@ -41,7 +51,7 @@ class OpenAiClient:
             {"type": "input_text", "text": json.dumps(context, ensure_ascii=False, default=str)}
         ]
         if imageUrl:
-            content.append({"type": "input_image", "image_url": imageUrl, "detail": "high"})
+            content.append({"type": "input_image", "image_url": imageUrl, "detail": imageDetail})
         try:
             response = httpx.post(
                 "https://api.openai.com/v1/responses",
@@ -52,6 +62,8 @@ class OpenAiClient:
                     "instructions": instructions,
                     "input": [{"role": "user", "content": content}],
                     "max_output_tokens": 5000,
+                    # Sent only when asked for: some models accept no temperature at all.
+                    **({} if temperature is None else {"temperature": temperature}),
                     "text": {
                         "format": {
                             "type": "json_schema",
@@ -68,6 +80,11 @@ class OpenAiClient:
             if response.status_code >= 400:
                 raise AiFailure(f"openai_http_{response.status_code}")
             payload = response.json()
+            usage = payload.get("usage") or {}
+            self.lastUsage = {
+                "inputTokens": int(usage.get("input_tokens") or 0),
+                "outputTokens": int(usage.get("output_tokens") or 0),
+            }
             if payload.get("status") != "completed":
                 reason = (payload.get("incomplete_details") or {}).get("reason")
                 if reason in {"max_output_tokens", "content_filter"}:

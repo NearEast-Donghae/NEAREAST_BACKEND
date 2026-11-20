@@ -53,6 +53,8 @@ services:
       - "127.0.0.1:${NEAREAST_HTTP_PORT:-8020}:8000"
     volumes:
       - photo_uploads:/app/storage/uploads
+      # 검토 시트(data/photos/ai_tags_review.csv)를 호스트에서 바로 열고 고칠 수 있게 한다.
+      - ./data:/app/data
     depends_on:
       migrate:
         condition: service_completed_successfully
