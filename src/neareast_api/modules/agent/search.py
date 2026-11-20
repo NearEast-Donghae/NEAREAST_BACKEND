@@ -1,12 +1,15 @@
 import math
 import re
+import statistics
 import time
 import weakref
+from array import array
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from sqlalchemy import func, select
 
+from neareast_api.db.ai_entities import PhotoEmbedding
 from neareast_api.db.entities import (
     Photo,
     PhotoLike,
@@ -56,6 +59,15 @@ CATEGORY_RULES = [
     ),
 ]
 POPULARITY_FULL_SCORE = 50
+# Meaning-based match, measured against the phrase's own typical score: an embedding gives every
+# photo some similarity to every phrase, so only the lift over the median says anything.
+SEMANTIC_LIFT_FLOOR = 0.10
+SEMANTIC_LIFT_FULL = 0.30
+# A photo found by meaning alone, with no word or tag in common, must clear this.
+SEMANTIC_ALONE_MIN = 0.45
+SIMILAR_MEANING_SHARE = 0.6
+SIMILAR_MAX_PER_PLACE = 2
+SIMILAR_REASON_TAGS = 3
 PHOTO_COUNT_FULL_SCORE = 100
 
 
@@ -220,6 +232,11 @@ class CatalogIndex:
             self.places[place.id].vector = self.weigh(
                 bigrams(f"{place.name} {aliases} {place.description or ''}")
             )
+        # Vectors of different models cannot be compared, so each model keeps its own set.
+        self.embeddings = defaultdict(dict)
+        for row in session.scalars(select(PhotoEmbedding)):
+            if row.photoId in self.photos:
+                self.embeddings[(row.model, row.dimensions)][row.photoId] = array("d", row.vector)
 
     def position(self, photo, placeIds):
         if photo.cameraLatitude is not None:
@@ -277,6 +294,8 @@ def fingerprint(session):
                 select(func.count()).select_from(PhotoPlace).scalar_subquery(),
                 select(func.count()).select_from(Place).scalar_subquery(),
                 select(func.max(Place.updatedAt)).scalar_subquery(),
+                select(func.count()).select_from(PhotoEmbedding).scalar_subquery(),
+                select(func.max(PhotoEmbedding.createdAt)).scalar_subquery(),
             )
         ).one()
     )
@@ -298,8 +317,12 @@ def getIndex(session):
     return index
 
 
-def relevance(index, vector, tags, queryVector, wantedTags, impliedTags):
-    """How well a photo or place matches what was asked for, 0 when nothing matches."""
+def relevance(index, vector, tags, queryVector, wantedTags, impliedTags, meaning=0.0):
+    """How well a photo or place matches what was asked for, 0 when nothing matches.
+
+    `meaning` is the photo's meaning-based score for the phrase. It counts on its own only when
+    it is strong; a weak one merely orders photos that already match by word or tag.
+    """
     tagScore = (
         sum(tags.get(tagId, 0) for tagId in wantedTags) / len(wantedTags) if wantedTags else 0
     )
@@ -307,16 +330,47 @@ def relevance(index, vector, tags, queryVector, wantedTags, impliedTags):
         sum(tags.get(tagId, 0) for tagId in impliedTags) / len(impliedTags) if impliedTags else 0
     )
     textScore = min(1.0, cosine(queryVector, vector) * 2.5) if queryVector else 0
-    return tagScore * 0.5 + impliedScore * 0.25 + textScore * 0.5
+    worded = tagScore * 0.5 + impliedScore * 0.25 + textScore * 0.5
+    if worded <= 0 and meaning < SEMANTIC_ALONE_MIN:
+        return 0.0
+    return tagScore * 0.5 + impliedScore * 0.25 + max(textScore, meaning) * 0.5 + meaning * 0.25
+
+
+def dot(first, second):
+    return sum(left * right for left, right in zip(first, second, strict=False))
+
+
+def meaningScores(index, semantic):
+    """Each photo's meaning-based score for an embedded phrase, between 0 and 1."""
+    if not semantic:
+        return {}
+    vectors = index.embeddings.get(semantic["key"]) or {}
+    if not vectors:
+        return {}
+    raw = {photoId: dot(semantic["vector"], vector) for photoId, vector in vectors.items()}
+    typical = statistics.median(raw.values())
+    span = SEMANTIC_LIFT_FULL - SEMANTIC_LIFT_FLOOR
+    return {
+        photoId: min(1.0, max(0.0, (value - typical - SEMANTIC_LIFT_FLOOR) / span))
+        for photoId, value in raw.items()
+    }
 
 
 def searchPhotos(
-    index, location=None, scope=None, radiusMeters=None, tagIds=(), query="", limit=12
+    index,
+    location=None,
+    scope=None,
+    radiusMeters=None,
+    tagIds=(),
+    query="",
+    limit=12,
+    semantic=None,
 ):
     wantedTags = [tagId for tagId in dict.fromkeys(tagIds) if tagId in index.tags]
     queryVector = index.queryVector(query)
     impliedTags = index.impliedTags(query) - set(wantedTags)
-    filtered = bool(wantedTags or queryVector or impliedTags)
+    meaning = meaningScores(index, semantic) if (query or "").strip() else {}
+    filtered = bool(wantedTags or queryVector or impliedTags or meaning)
     radius = searchRadius(location, scope, radiusMeters) if location else None
     atPlace = location is not None and location.kind == "place" and radius is None
     geographic = location is not None and location.kind != "city" and not atPlace
@@ -336,7 +390,15 @@ def searchPhotos(
                 distance = distanceMeters(point(location), point(photo))
                 if distance > radius:
                     continue
-            score = relevance(index, photo.vector, photo.tags, queryVector, wantedTags, impliedTags)
+            score = relevance(
+                index,
+                photo.vector,
+                photo.tags,
+                queryVector,
+                wantedTags,
+                impliedTags,
+                meaning.get(photo.id, 0.0),
+            )
             if filtered and score <= 0:
                 continue
             proximity = 1 - distance / radius if distance is not None else 0
@@ -399,8 +461,59 @@ def searchPhotos(
         "radiusMeters": radius,
         "widenedFromMeters": widenedFrom,
         "matched": len(hits),
+        "usedMeaning": bool(meaning),
         "items": items,
     }
+
+
+def similarByMeaning(index, seedIds, key, limit):
+    """Photos whose scene reads like the seeds', or None when the seeds have no embedding.
+
+    Meaning carries most of the score and shared tags the rest. One place fills at most two
+    slots, so "more like this" leads somewhere new.
+    """
+    vectors = index.embeddings.get(key) or {}
+    seeds = [photoId for photoId in dict.fromkeys(seedIds) if photoId in vectors]
+    if not seeds:
+        return None
+    centre = [sum(values) for values in zip(*(vectors[photoId] for photoId in seeds), strict=True)]
+    length = math.sqrt(sum(value * value for value in centre)) or 1.0
+    centre = [value / length for value in centre]
+    seedTags = Counter()
+    for photoId in seeds:
+        seedTags.update(index.photos[photoId].tags)
+    seedTagVector = normalized(dict(seedTags))
+    seedPlaces = {placeId for photoId in seeds for placeId in index.photos[photoId].placeIds}
+    scored = []
+    for photoId, vector in vectors.items():
+        if photoId in seeds:
+            continue
+        photo = index.photos[photoId]
+        shared = cosine(seedTagVector, normalized(dict(photo.tags)))
+        score = SIMILAR_MEANING_SHARE * dot(centre, vector) + (1 - SIMILAR_MEANING_SHARE) * shared
+        scored.append((score, photoId))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    perPlace, results = Counter(), []
+    for score, photoId in scored:
+        photo = index.photos[photoId]
+        placeId = photo.placeIds[0] if photo.placeIds else None
+        if placeId and perPlace[placeId] >= SIMILAR_MAX_PER_PLACE:
+            continue
+        perPlace[placeId] += 1
+        results.append(
+            {
+                "photoId": photoId,
+                "score": round(score, 4),
+                "sharedTagIds": sorted(
+                    (tagId for tagId in photo.tags if tagId in seedTags),
+                    key=lambda tagId: (-seedTags[tagId], tagId),
+                )[:SIMILAR_REASON_TAGS],
+                "samePlace": bool(seedPlaces & set(photo.placeIds)),
+            }
+        )
+        if len(results) >= limit:
+            break
+    return results
 
 
 def searchSpots(

@@ -10,6 +10,7 @@ from neareast_api.core.repository import record, requireOwner
 from neareast_api.db.ai_entities import AiJob
 from neareast_api.db.base import asUtc, utcNow
 from neareast_api.db.entities import Conversation, Message, PlanStop, User
+from neareast_api.modules.agent.embeddings import QueryEmbedder
 from neareast_api.modules.agent.loop import TURN_BUDGET_SECONDS, runAgent
 from neareast_api.modules.agent.search import getIndex, spotsOnTheWay
 from neareast_api.modules.agent.tools import MAX_TRIP_PHOTOS, ToolContext, latestPlan, tripSummary
@@ -264,6 +265,14 @@ def buildState(session, context, earlier):
     }
 
 
+def queryEmbedder(app):
+    """One embedder per application, so phrases asked before are not embedded again."""
+    embedder = getattr(app.state, "agentEmbedder", None)
+    if embedder is None:
+        embedder = app.state.agentEmbedder = QueryEmbedder(app.state.settings)
+    return embedder
+
+
 def runTurn(app, turnId, client=None, routeProvider=None):
     """Answers one user message. Runs after the request returned; never raises."""
     settings = app.state.settings
@@ -290,6 +299,7 @@ def runTurn(app, turnId, client=None, routeProvider=None):
                 trip=list(state.get("tripPhotoIds") or []),
                 state=state,
                 routeProvider=routeProvider,
+                embedder=queryEmbedder(app),
             )
             earlier = history(session, conversation.id, message)
             context.message = message.content

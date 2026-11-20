@@ -62,6 +62,7 @@ Neary 일정의 이동 방법은 자차(`car`)·대중교통(`public_transit`)·
 대화는 `POST /conversations/{id}/turns`로 보내고 `GET /conversations/{id}/turns/{turnId}`로 답을 받는다. 모델은 도구 8개(사진·스팟 검색, 장소 설명, 닮은 사진, 담기, 경로 미리보기, 일정 생성·수정) 중에서 고르기만 하고, 장소·거리·시간은 도구 결과에서만 나온다. 응답 형식, 카드, 오류, 설정은 [Neary 대화 에이전트](docs/agent.md)에 있다.
 
 ```bash
+docker compose exec backend python scripts/embed_photos.py # 사진 임베딩 생성 (뜻으로 찾는 검색용, 바뀐 사진만)
 docker compose exec backend python scripts/eval_agent.py   # 실제 모델로 도구 선택 정확도 측정
 ```
 

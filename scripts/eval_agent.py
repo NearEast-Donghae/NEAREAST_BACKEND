@@ -24,6 +24,7 @@ from neareast_api.core.database import createDatabaseEngine
 from neareast_api.core.llm import OpenAiClient
 from neareast_api.db.base import utcNow
 from neareast_api.modules.agent import tools as toolsModule
+from neareast_api.modules.agent.embeddings import QueryEmbedder
 from neareast_api.modules.agent.gazetteer import normalize
 from neareast_api.modules.agent.loop import leaksInstructions, runAgent
 from neareast_api.modules.agent.search import getIndex, searchPhotos
@@ -221,6 +222,7 @@ def main():
     if args.only:
         cases = [case for case in cases if case["id"] in args.only.split(",")]
     effects = SideEffects()
+    embedder = QueryEmbedder(settings)
     engine = createDatabaseEngine(settings)
     failures, latencies, tokens, degraded = [], [], 0, 0
     try:
@@ -244,6 +246,7 @@ def main():
                     turnId="eval",
                     trip=list(tripPhotos) if case.get("state") in {"trip", "plan"} else [],
                     state={},
+                    embedder=embedder,
                     message=case["message"],
                     userTexts=[text for role, text in case.get("history", []) if role == "user"]
                     + [case["message"]],

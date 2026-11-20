@@ -32,6 +32,11 @@ class Settings(BaseModel):
     agentModel: str = ""
     agentTurnsPerMinute: int = Field(default=10, ge=1, le=120)
     agentTurnsPerDay: int = Field(default=300, ge=1, le=10000)
+    # Photo descriptions and search phrases are embedded with this model for meaning-based search.
+    # The large model was chosen on the real catalog: for "바다 위 다리" its first results are all
+    # sea bridges, and an unrelated phrase scores clearly lower than a related one.
+    embeddingModel: str = "text-embedding-3-large"
+    embeddingDimensions: int = Field(default=1024, ge=64, le=3072)
     tmapApiKey: SecretStr = SecretStr("")
     tmapTransitApiKey: SecretStr = SecretStr("")
     maxRouteCalls: int = Field(default=30, ge=1, le=100)
