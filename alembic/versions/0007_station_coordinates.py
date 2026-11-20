@@ -1,4 +1,4 @@
-"""Give Mangsang, Mukho, Chuam and Mukhohang stations their coordinates."""
+"""Set the coordinates the team gave for four stations and Mukho harbour."""
 
 from alembic import op
 
@@ -7,18 +7,19 @@ down_revision = "0006_photo_embeddings"
 branch_labels = None
 depends_on = None
 
-# The same values as STATION_COORDINATES in neareast_api.db.seed, which sets them on a fresh
-# database: there the stations are only imported after the migrations have run.
-STATIONS = {
+# The same values as FIXED_COORDINATES in neareast_api.db.seed, which sets them on a fresh
+# database: there the places are only imported after the migrations have run.
+PLACES = {
     "station_mangsang": (37.5873815437722, 129.097276846293),
     "station_mukho": (37.546823983577326, 129.1076923125885),
     "station_chuam": (37.47853608536803, 129.15724669712912),
-    "station_mukhohang": (37.5497974287221, 129.11239125626),
+    "station_mukhohang": (37.5396716735384, 129.112005881076),
+    "poi_tourapi_129588": (37.5497974287221, 129.11239125626),
 }
 
 
 def upgrade():
-    for placeId, (latitude, longitude) in STATIONS.items():
+    for placeId, (latitude, longitude) in PLACES.items():
         op.execute(
             f"UPDATE places SET latitude = {latitude}, longitude = {longitude}, "
             f"\"coordinateStatus\" = 'verified' WHERE id = '{placeId}'"
