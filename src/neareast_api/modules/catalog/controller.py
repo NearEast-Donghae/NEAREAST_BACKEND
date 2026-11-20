@@ -20,6 +20,7 @@ from neareast_api.api.dto import (
     Page,
     PhotoResponse,
     PlaceResponse,
+    SimilarPhoto,
     SourceResponse,
     TagResponse,
 )
@@ -39,7 +40,7 @@ from neareast_api.db.entities import (
     Tag,
     User,
 )
-from neareast_api.modules.catalog import service
+from neareast_api.modules.catalog import service, similarity
 from neareast_api.modules.catalog.dto import PhotoUpdate
 
 router = APIRouter(tags=["Catalog"])
@@ -182,6 +183,28 @@ async def uploadPhoto(
         service.createPhoto, session, user, imageBytes, title, request.app.state.mediaStorage
     )
     return service.photoResponses(session, [photo], user)[0]
+
+
+@router.get("/similar-photos", response_model=ItemList[SimilarPhoto])
+def listSimilarPhotos(
+    photoId: list[str] = Query(min_length=1, max_length=30),
+    limit: int = Query(default=12, ge=1, le=50),
+    user: User | None = Depends(optionalUser),
+    session: Session = Depends(getSession),
+):
+    """Photos that look alike: same subjects, composition and mood, regardless of place."""
+    for seedId in dict.fromkeys(photoId):
+        service.requirePhoto(session, seedId, user)
+    # Recommendations only ever show published photos, never another member's drafts.
+    matches = similarity.similarPhotos(
+        session, photoId, service.visiblePhotoFilter(None), limit
+    )
+    responses = service.photoResponses(session, [match["photo"] for match in matches], user)
+    return {
+        "items": [
+            dict(match, photo=response) for match, response in zip(matches, responses, strict=True)
+        ]
+    }
 
 
 @router.get("/photos/{photoId}", response_model=PhotoResponse)
