@@ -57,6 +57,14 @@ Neary 일정의 이동 방법은 자차(`car`)·대중교통(`public_transit`)·
 - **방문 순서**: 일출·일몰처럼 시간대가 정해진 장소가 없으면 지나쳤다 되돌아오지 않는 가장 짧은 순서를 쓴다. 그런 장소가 있으면 모델이 빛에 맞춰 고른 순서를 쓰되, 최단 순서보다 25% 넘게 돌아가면 최단 순서를 먼저 시도한다.
 - **식사 시간**: 장소 사이를 이동하는 시점이 점심(11:30~13:30)이나 저녁(17:30~19:30)에 걸리면 그 자리에서 60분을 비워 둔다(`days[].breaks`). 식당은 정하지 않는다. 출발 후 90분 안에는 넣지 않고, 식사 시간을 넣어 하루에 안 맞으면 빼고 `mealBreaksOmitted: true`로 알린다. 도보 일정은 한 구간 걷기 한도가 30·60·90분(걷기 선호 낮음·보통·높음)이다.
 
+### Neary 대화 에이전트
+
+대화는 `POST /conversations/{id}/turns`로 보내고 `GET /conversations/{id}/turns/{turnId}`로 답을 받는다. 모델은 도구 8개(사진·스팟 검색, 장소 설명, 닮은 사진, 담기, 경로 미리보기, 일정 생성·수정) 중에서 고르기만 하고, 장소·거리·시간은 도구 결과에서만 나온다. 응답 형식, 카드, 오류, 설정은 [Neary 대화 에이전트](docs/agent.md)에 있다.
+
+```bash
+docker compose exec backend python scripts/eval_agent.py   # 실제 모델로 도구 선택 정확도 측정
+```
+
 ## 구성
 
 ```text
@@ -97,6 +105,7 @@ AWS는 ECS/Fargate + RDS PostgreSQL + 비공개 S3를 고려했다. 로컬 파�
 - [DB 설계](docs/schema.md)
 - [메타데이터·출사 계획 파이프라인](docs/ai-pipelines.md)
 - [화면별 API·연동 규칙](docs/api.md)
+- [Neary 대화 에이전트](docs/agent.md)
 - [AWS 배포 설계](docs/aws.md)
 - [seed 출처·결측치](seeds/README.md)
 - [데이터 집계](seeds/manifest.json)

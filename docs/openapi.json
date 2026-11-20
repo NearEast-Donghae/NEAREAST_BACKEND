@@ -188,6 +188,23 @@
           }
         ]
       },
+      "delete": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Deleteaccount",
+        "operationId": "deleteAccount_api_v1_users_me_delete",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
       "patch": {
         "tags": [
           "Accounts"
@@ -692,6 +709,71 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PhotoResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/similar-photos": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Listsimilarphotos",
+        "description": "Photos that look alike: same subjects, composition and mood, regardless of place.",
+        "operationId": "listSimilarPhotos_api_v1_similar_photos_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "photoId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 30,
+              "title": "Photoid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 12,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemList_SimilarPhoto_"
                 }
               }
             }
@@ -1966,6 +2048,116 @@
         }
       }
     },
+    "/api/v1/conversations/{conversationId}/turns": {
+      "post": {
+        "tags": [
+          "Neary"
+        ],
+        "summary": "Createturn",
+        "description": "Sends a message to Neary. The answer is produced in the background: poll the turn.",
+        "operationId": "createTurn_api_v1_conversations__conversationId__turns_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversationid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/conversations/{conversationId}/turns/{turnId}": {
+      "get": {
+        "tags": [
+          "Neary"
+        ],
+        "summary": "Getturn",
+        "operationId": "getTurn_api_v1_conversations__conversationId__turns__turnId__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversationid"
+            }
+          },
+          {
+            "name": "turnId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Turnid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/plans": {
       "get": {
         "tags": [
@@ -2408,6 +2600,51 @@
         }
       }
     },
+    "/api/v1/routes": {
+      "post": {
+        "tags": [
+          "AI photography plans"
+        ],
+        "summary": "Previewtriproute",
+        "description": "Legs between places in the given order; distance and time come only from TMAP.",
+        "operationId": "previewTripRoute_api_v1_routes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/plan-proposals": {
       "post": {
         "tags": [
@@ -2812,6 +3049,22 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "ItemList_SimilarPhoto_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarPhoto"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ItemList[SimilarPhoto]"
       },
       "ItemList_SourceResponse_": {
         "properties": {
@@ -3457,6 +3710,49 @@
             "type": "string",
             "title": "Capturedatprecision"
           },
+          "capturedDate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Captureddate"
+          },
+          "capturedTime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capturedtime"
+          },
+          "capturedTimezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capturedtimezone"
+          },
+          "captureEvidence": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Captureevidence"
+          },
+          "aiMetadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Aimetadata"
+          },
           "cameraLatitude": {
             "anyOf": [
               {
@@ -3626,6 +3922,11 @@
           "capturedAt",
           "capturedAtText",
           "capturedAtPrecision",
+          "capturedDate",
+          "capturedTime",
+          "capturedTimezone",
+          "captureEvidence",
+          "aiMetadata",
           "cameraLatitude",
           "cameraLongitude",
           "locationStatus",
@@ -4447,6 +4748,18 @@
             "minimum": 1.0,
             "title": "Maxstopsperday",
             "default": 4
+          },
+          "conversationId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversationid"
           }
         },
         "additionalProperties": false,
@@ -4541,6 +4854,52 @@
         ],
         "title": "RevisionRequest"
       },
+      "RoutePreviewRequest": {
+        "properties": {
+          "placeIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "minItems": 2,
+            "title": "Placeids"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "walk",
+              "car",
+              "public_transit"
+            ],
+            "title": "Mode",
+            "default": "walk"
+          },
+          "optimize": {
+            "type": "boolean",
+            "title": "Optimize",
+            "default": false
+          },
+          "departureAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Departureat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "placeIds"
+        ],
+        "title": "RoutePreviewRequest"
+      },
       "SessionResponse": {
         "properties": {
           "accessToken": {
@@ -4595,6 +4954,36 @@
           "nickname"
         ],
         "title": "SignupRequest"
+      },
+      "SimilarPhoto": {
+        "properties": {
+          "photo": {
+            "$ref": "#/components/schemas/PhotoResponse"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "sharedTagIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sharedtagids"
+          },
+          "samePlace": {
+            "type": "boolean",
+            "title": "Sameplace"
+          }
+        },
+        "type": "object",
+        "required": [
+          "photo",
+          "score",
+          "sharedTagIds",
+          "samePlace"
+        ],
+        "title": "SimilarPhoto"
       },
       "SourceResponse": {
         "properties": {
@@ -4726,7 +5115,8 @@
                 "type": "string",
                 "enum": [
                   "public_transit",
-                  "car"
+                  "car",
+                  "walk"
                 ]
               },
               {
@@ -4845,6 +5235,44 @@
         "additionalProperties": false,
         "type": "object",
         "title": "TravelConditions"
+      },
+      "TurnRequest": {
+        "properties": {
+          "clientRequestId": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Clientrequestid"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Content"
+          },
+          "tripPhotoIds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tripphotoids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "clientRequestId",
+          "content"
+        ],
+        "title": "TurnRequest"
       },
       "UserResponse": {
         "properties": {
