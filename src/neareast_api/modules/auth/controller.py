@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
@@ -10,6 +12,7 @@ from neareast_api.modules.auth import service
 from neareast_api.modules.auth.dto import LoginRequest, ProfileUpdate, SignupRequest, UserResponse
 
 router = APIRouter(tags=["Accounts"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("/users", status_code=201, response_model=UserResponse)
@@ -41,3 +44,19 @@ def getProfile(user: User = Depends(currentUser)):
 def updateProfile(payload: ProfileUpdate, user: User = Depends(currentUser)):
     user.nickname = payload.nickname
     return user
+
+
+@router.delete("/users/me", status_code=204)
+def deleteAccount(
+    request: Request, user: User = Depends(currentUser), session: Session = Depends(getSession)
+):
+    userId = user.id
+    storageKeys = service.deleteUser(session, user)
+    # Files go only after the rows are gone for good; a failed commit must not orphan photos.
+    session.commit()
+    for storageKey in storageKeys:
+        try:
+            request.app.state.mediaStorage.deleteImage(storageKey)
+        except Exception:
+            logger.exception("Image of withdrawn user %s was not removed: %s", userId, storageKey)
+    return Response(status_code=204)

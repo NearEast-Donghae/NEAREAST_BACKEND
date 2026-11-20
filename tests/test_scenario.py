@@ -4,7 +4,7 @@ from conftest import register
 from PIL import Image
 from sqlalchemy import select
 
-from neareast_api.db.entities import AuthSession, User
+from neareast_api.db.entities import AuthSession, Photo, PhotoSave, User
 
 
 def testAccountIsolationAndLogout(client, app):
@@ -34,6 +34,44 @@ def testAccountIsolationAndLogout(client, app):
     )
     assert client.delete("/api/v1/sessions/current", headers=credentials).status_code == 204
     assert client.get("/api/v1/users/me", headers=credentials).status_code == 401
+
+
+def testAccountDeletionRemovesOwnDataAndKeepsOthers(client, app):
+    credentials = register(client)
+    other = register(client, email="other@example.com")
+    assert client.delete("/api/v1/users/me").status_code == 401
+    imageBytes = io.BytesIO()
+    Image.new("RGB", (32, 32), "navy").save(imageBytes, "JPEG")
+    upload = client.post(
+        "/api/v1/photos",
+        headers=credentials,
+        data={"title": "내 사진", "rightsConfirmed": "true"},
+        files={"file": ("photo.jpg", imageBytes.getvalue(), "image/jpeg")},
+    )
+    assert upload.status_code == 201, upload.text
+    photoId = upload.json()["id"]
+    stored = app.state.settings.mediaRoot / (photoId + ".jpg")
+    assert stored.exists()
+    for headers in (credentials, other):
+        saved = client.put("/api/v1/users/me/saved-photos/sea-photo", headers=headers)
+        assert saved.status_code == 204
+
+    assert client.delete("/api/v1/users/me", headers=credentials).status_code == 204
+    assert client.get("/api/v1/users/me", headers=credentials).status_code == 401
+    login = client.post(
+        "/api/v1/sessions", json={"email": "person@example.com", "password": "valid-password"}
+    )
+    assert login.status_code == 401
+    assert not stored.exists()
+    with app.state.sessionFactory() as session:
+        # An upload must never survive as an ownerless (catalog) photo.
+        assert session.get(Photo, photoId) is None
+        assert session.get(Photo, "sea-photo") is not None
+        assert [user.email for user in session.scalars(select(User))] == ["other@example.com"]
+        assert len(session.scalars(select(PhotoSave)).all()) == 1
+    assert client.get("/api/v1/users/me", headers=other).status_code == 200
+    # The address is free again for a new account.
+    register(client)
 
 
 def testValidationDoesNotEchoPasswords(client):
