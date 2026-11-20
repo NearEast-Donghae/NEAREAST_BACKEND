@@ -70,12 +70,17 @@ def runOnce(engine, settings):
             session.rollback()
             job = session.get(AiJob, jobId)
             if job is not None:
-                job.status = "failed"
                 job.errorCode = (
                     exception.code
                     if isinstance(exception, AiFailure)
                     else "internal_processing_error"
                 )
+                transient = job.errorCode in {
+                    "openai_timeout",
+                    "openai_response_or_connection_error",
+                    "openai_incomplete_response",
+                }
+                job.status = "queued" if transient and job.attempts < 2 else "failed"
                 job.completedAt, job.leaseUntil = utcNow(), None
                 session.commit()
     return True

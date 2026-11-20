@@ -240,7 +240,7 @@ def testMetadataOnlyFillsMissingAfterReview(client, app):
             session, job, llm, MediaStorage(app.state.settings), app.state.settings
         )
         job.result, job.status = result, "completed"
-    assert llm.contexts[0]["missingFields"] == ["lightCondition"]
+    assert llm.contexts[0]["missingFields"] == ["lightCondition", "timeOfDay"]
     assert result["suggestions"]["locationCandidates"] == []
     assert result["suggestions"]["suggestedTagIds"] == ["sea"]
     review = client.post(

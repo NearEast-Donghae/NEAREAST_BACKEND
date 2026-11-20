@@ -143,6 +143,19 @@ def candidateCatalog(session, user, conditions, includeSavedPlaces):
                             if photoMap[identifier].capturedAt
                             else None
                         ),
+                        "capturedDate": photoMap[identifier].capturedDate,
+                        "capturedTime": photoMap[identifier].capturedTime,
+                        "capturedTimezone": photoMap[identifier].capturedTimezone,
+                        "estimatedTimeOfDay": (
+                            {
+                                "value": photoMap[identifier].aiMetadata.get("timeOfDay"),
+                                "confidence": photoMap[identifier].aiMetadata.get("timeConfidence"),
+                                "origin": "ai_estimated",
+                                "evidence": photoMap[identifier].aiMetadata.get("timeEvidence"),
+                            }
+                            if photoMap[identifier].aiMetadata.get("reviewStatus") != "rejected"
+                            else None
+                        ),
                     }
                     for identifier in relatedIds[:3]
                 ],

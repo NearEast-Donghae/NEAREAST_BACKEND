@@ -69,6 +69,9 @@ class OpenAiClient:
                 raise AiFailure(f"openai_http_{response.status_code}")
             payload = response.json()
             if payload.get("status") != "completed":
+                reason = (payload.get("incomplete_details") or {}).get("reason")
+                if reason in {"max_output_tokens", "content_filter"}:
+                    raise AiFailure("openai_" + reason)
                 raise AiFailure("openai_incomplete_response")
             outputs = [
                 part for item in payload.get("output", []) for part in item.get("content", [])
@@ -79,5 +82,9 @@ class OpenAiClient:
                 part.get("text", "") for part in outputs if part.get("type") == "output_text"
             )
             return responseModel.model_validate_json(text)
-        except (httpx.HTTPError, ValueError, ValidationError):
+        except httpx.TimeoutException:
+            raise AiFailure("openai_timeout") from None
+        except ValidationError:
+            raise AiFailure("openai_schema_validation_failed") from None
+        except (httpx.HTTPError, ValueError):
             raise AiFailure("openai_response_or_connection_error") from None

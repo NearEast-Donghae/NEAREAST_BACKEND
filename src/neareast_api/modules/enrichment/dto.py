@@ -19,6 +19,11 @@ class VisualMetadata(BaseModel):
     suggestedTagIds: list[str] = Field(max_length=12)
     caption: str
     limitations: list[str]
+    timeOfDay: Literal[
+        "morning", "daytime", "evening", "night", "low_sun", "twilight", "indoor", "unknown"
+    ] = "unknown"
+    timeConfidence: float = Field(default=0, ge=0, le=1)
+    timeEvidence: str = ""
 
 
 class MetadataReview(BaseModel):

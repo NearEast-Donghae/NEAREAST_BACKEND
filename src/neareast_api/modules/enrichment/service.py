@@ -20,16 +20,18 @@ def missingFields(session, photo):
     )
     if photo.cameraLatitude is None and not hasSubject:
         fields.append("location")
-    if photo.capturedAt is None and not photo.cameraMetadata.get("lightCondition"):
+    if not photo.cameraMetadata.get("lightCondition"):
         fields.append("lightCondition")
+    if photo.capturedAt is None and not photo.capturedTime and not photo.aiMetadata:
+        fields.append("timeOfDay")
     return fields
 
 
-def enqueuePhoto(session, photo):
+def enqueuePhoto(session, photo, force=False):
     fields = missingFields(session, photo)
-    if not fields:
+    if not fields and not force:
         return None
-    requestKey = f"photo:{photo.id}:{(photo.contentHash or 'unknown')[:16]}:v1"
+    requestKey = f"photo:{photo.id}:{(photo.contentHash or 'unknown')[:16]}:v2"
     existing = session.scalar(
         select(AiJob).where(AiJob.kind == "photo_metadata", AiJob.requestKey == requestKey)
     )
@@ -40,7 +42,7 @@ def enqueuePhoto(session, photo):
         userId=photo.ownerId,
         photoId=photo.id,
         requestKey=requestKey,
-        input={"missingFields": fields},
+        input={"missingFields": fields, "fullAnalysis": force},
     )
     session.add(job)
     session.flush()
@@ -52,7 +54,7 @@ def analyzePhoto(session, job, client, storage, settings):
     if photo is None:
         raise AiFailure("photo_removed")
     fields = missingFields(session, photo)
-    if not fields:
+    if not fields and not job.input.get("fullAnalysis"):
         return {"skipped": True, "reason": "metadata_already_present"}
     if not photo.storageKey:
         # Do not let crawler metadata turn this worker into an arbitrary URL fetcher.
@@ -75,8 +77,14 @@ def analyzePhoto(session, job, client, storage, settings):
         "locationText": photo.locationText,
         "sourceMetadata": {
             "capturedAtText": photo.capturedAtText,
+            "capturedDate": photo.capturedDate,
+            "capturedTime": photo.capturedTime,
             "photographer": photo.photographer,
         },
+        "knownSubjectIds": list(
+            session.scalars(select(PhotoPlace.placeId).where(PhotoPlace.photoId == photo.id))
+        ),
+        "cameraCoordinates": [photo.cameraLatitude, photo.cameraLongitude],
         "places": [
             {
                 "placeId": place.id,
@@ -93,6 +101,10 @@ def analyzePhoto(session, job, client, storage, settings):
         "missingFields에 있는 항목만 추정한다. location이 없으면 locationCandidates는 빈 배열이다. "
         "장소는 제공된 placeId 중 시각적 근거가 있는 후보만 최대 3개. 일반적인 바다/역 외관만으로 특정 장소를 단정하지 말고 근거 없으면 빈 배열. "
         "카메라 GPS, 촬영 날짜, 정확한 시각은 절대 생성하지 않는다. 일출/일몰은 사진만으로 구별이 어려우면 low_sun으로 표기. "
+        "촬영 시각이 없으면 timeOfDay에 시각적 근거가 있는 시간대만 추정한다. "
+        "아침과 저녁을 구분할 근거가 없으면 low_sun 또는 twilight, 판별 불가면 unknown이다. "
+        "timeOfDay가 missingFields에 없으면 unknown과 신뢰도 0을 반환한다. "
+        "모든 사진에 대해 실제 보이는 내용의 caption과 태그를 반환한다. 동해시 밖의 사진을 동해 장소에 억지로 연결하지 않는다. "
         "lightCondition이 결측이 아니면 unknown으로 반환한다. 태그는 제공된 ID만, 근거와 한계는 한국어로 반환한다.",
         context,
         imageUrl=imageUrl,
@@ -115,6 +127,8 @@ def analyzePhoto(session, job, client, storage, settings):
     if "lightCondition" not in fields:
         suggestions["lightCondition"] = "unknown"
         suggestions["lightConfidence"] = 0
+    if "timeOfDay" not in fields:
+        suggestions.update(timeOfDay="unknown", timeConfidence=0, timeEvidence="")
     analysis = PhotoAnalysis(
         photoId=photo.id,
         jobId=job.id,
@@ -126,6 +140,25 @@ def analyzePhoto(session, job, client, storage, settings):
     )
     session.add(analysis)
     session.flush()
+    photo.aiMetadata = {
+        "analysisId": analysis.id,
+        "model": settings.aiModel,
+        "analyzedAt": utcNow().isoformat(),
+        "imageHash": photo.contentHash,
+        "origin": "ai_estimated",
+        "reviewStatus": "pending",
+        "notice": ANALYSIS_NOTICE,
+        **suggestions,
+    }
+    # Estimated periods are usable immediately, but never overwrite source dates or camera GPS.
+    if "lightCondition" in fields and suggestions["lightCondition"] != "unknown":
+        photo.cameraMetadata = {
+            **photo.cameraMetadata,
+            "lightCondition": suggestions["lightCondition"],
+            "lightConditionOrigin": "ai_estimated",
+            "lightConfidence": suggestions["lightConfidence"],
+            "analysisId": analysis.id,
+        }
     return {
         "analysisId": analysis.id,
         "notice": ANALYSIS_NOTICE,
@@ -183,9 +216,15 @@ def reviewAnalysis(session, user, photo, analysisId, payload):
                     "provenance": "user_confirmed_ai",
                 },
             )
-        if payload.acceptLightCondition and "lightCondition" in currentlyMissing:
+        ownsEstimate = (
+            photo.cameraMetadata.get("analysisId") == analysis.id
+            and photo.cameraMetadata.get("lightConditionOrigin") == "ai_estimated"
+        )
+        if payload.acceptLightCondition and ("lightCondition" in currentlyMissing or ownsEstimate):
             condition = analysis.suggestions["lightCondition"]
-            if condition != "unknown" and not photo.cameraMetadata.get("lightCondition"):
+            if condition != "unknown" and (
+                not photo.cameraMetadata.get("lightCondition") or ownsEstimate
+            ):
                 photo.cameraMetadata = {
                     **photo.cameraMetadata,
                     "lightCondition": condition,
@@ -195,6 +234,20 @@ def reviewAnalysis(session, user, photo, analysisId, payload):
         analysis.reviewStatus = "accepted"
     else:
         analysis.reviewStatus = "rejected"
+        if photo.aiMetadata.get("analysisId") == analysis.id:
+            photo.aiMetadata = {**photo.aiMetadata, "reviewStatus": "rejected"}
+        if (
+            photo.cameraMetadata.get("analysisId") == analysis.id
+            and photo.cameraMetadata.get("lightConditionOrigin") == "ai_estimated"
+        ):
+            photo.cameraMetadata = {
+                key: value
+                for key, value in photo.cameraMetadata.items()
+                if key
+                not in {"lightCondition", "lightConditionOrigin", "lightConfidence", "analysisId"}
+            }
+    if photo.aiMetadata.get("analysisId") == analysis.id:
+        photo.aiMetadata = {**photo.aiMetadata, "reviewStatus": analysis.reviewStatus}
     analysis.reviewedBy = user.id
     analysis.reviewedAt = utcNow()
     session.flush()

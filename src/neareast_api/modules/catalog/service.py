@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import delete, func, or_, select
 
+from neareast_api.core.photo_metadata import parseCapture, readImageMetadata
 from neareast_api.core.repository import record
 from neareast_api.db.base import newId
 from neareast_api.db.entities import (
@@ -139,6 +140,10 @@ def normalizeImage(imageBytes):
 
 def createPhoto(session, user, imageBytes, title, storage):
     normalizedBytes, (width, height) = normalizeImage(imageBytes)
+    try:
+        metadata = readImageMetadata(imageBytes)
+    except (OSError, ValueError, TypeError, SyntaxError):
+        metadata = {"captureEvidence": {"method": "exif", "status": "unreadable"}}
     photoId = newId()
     storageKey = photoId + ".jpg"
     photo = Photo(
@@ -157,6 +162,7 @@ def createPhoto(session, user, imageBytes, title, storage):
         publicationStatus="draft",
         licenseName="All rights reserved",
         attribution=user.nickname,
+        **metadata,
     )
     storage.putImage(storageKey, normalizedBytes)
     try:
@@ -196,6 +202,11 @@ def updatePhoto(session, photo, payload):
         photo.locationMethod = "user_provided" if changes["cameraLatitude"] is not None else None
     if "capturedAt" in changes:
         photo.capturedAtPrecision = "second" if changes["capturedAt"] else "unknown"
+        for name, value in parseCapture(
+            changes["capturedAt"].isoformat() if changes["capturedAt"] else None
+        ).items():
+            setattr(photo, name, value)
+        photo.captureEvidence = {"method": "uploader"}
     for fieldName, value in changes.items():
         setattr(photo, fieldName, value)
     session.flush()

@@ -89,6 +89,11 @@ class PhotoResponse(OutputDto):
     capturedAt: datetime | None
     capturedAtText: str | None
     capturedAtPrecision: str
+    capturedDate: str | None
+    capturedTime: str | None
+    capturedTimezone: str | None
+    captureEvidence: dict[str, Any]
+    aiMetadata: dict[str, Any]
     cameraLatitude: float | None
     cameraLongitude: float | None
     locationStatus: str
