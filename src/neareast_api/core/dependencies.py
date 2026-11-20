@@ -20,9 +20,15 @@ def getSession(request: Request):
             raise
 
 
+# The transaction is committed when the endpoint function returns, before the response goes out.
+# With the default scope the commit runs after the response was sent, so a client that acted on
+# the answer at once (sign up, then log in; like, then reload the list) read the old state.
+DatabaseSession = Depends(getSession, scope="function")
+
+
 def optionalUser(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     if credentials is None:
         return None

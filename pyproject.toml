@@ -9,7 +9,7 @@ description = "NEAREAST photography travel API"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
- "fastapi>=0.115.6,<1", "uvicorn>=0.30,<1", "pydantic>=2.9,<3",
+ "fastapi>=0.121,<1", "uvicorn>=0.30,<1", "pydantic>=2.9,<3",
  "python-dotenv>=1,<2", "SQLAlchemy>=2.0.46,<2.1", "alembic>=1.18,<2",
  "psycopg2-binary>=2.9.11,<3", "argon2-cffi>=23.1,<26",
  "python-multipart>=0.0.20,<1", "Pillow>=11.3,<13", "boto3>=1.35,<2",

@@ -3,7 +3,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
-from neareast_api.core.dependencies import currentUser, getSession
+from neareast_api.core.dependencies import DatabaseSession, currentUser
 from neareast_api.core.repository import record, requireOwner
 from neareast_api.db.ai_entities import AiJob
 from neareast_api.db.entities import TravelPlan, User
@@ -25,7 +25,7 @@ def previewTripRoute(
     payload: RoutePreviewRequest,
     request: Request,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     """Legs between places in the given order; distance and time come only from TMAP."""
     return previewRoute(
@@ -42,14 +42,14 @@ def previewTripRoute(
 def requestPlan(
     payload: ProposalRequest,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     return record(createProposal(session, user, payload))
 
 
 @router.get("/plan-proposals/{proposalId}")
 def getProposal(
-    proposalId: str, user: User = Depends(currentUser), session: Session = Depends(getSession)
+    proposalId: str, user: User = Depends(currentUser), session: Session = DatabaseSession
 ):
     proposal = requireOwner(session, AiJob, proposalId, user.id)
     if proposal.kind != "travel_plan":
@@ -62,7 +62,7 @@ def confirmPlan(
     proposalId: str,
     payload: Confirmation,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     return confirmProposal(session, user, proposalId, payload)
 
@@ -72,7 +72,7 @@ def revisePlan(
     planId: str,
     payload: RevisionRequest,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     plan = requireOwner(session, TravelPlan, planId, user.id)
     if plan.revision != payload.expectedRevision:

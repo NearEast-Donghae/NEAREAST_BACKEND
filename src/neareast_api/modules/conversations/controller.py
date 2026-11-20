@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from neareast_api.api.dto import ConversationResponse, MessageResponse, Page
-from neareast_api.core.dependencies import currentUser, getSession
+from neareast_api.core.dependencies import DatabaseSession, currentUser
 from neareast_api.core.repository import record, requireOwner
 from neareast_api.db.entities import Conversation, Message, User
 from neareast_api.modules.conversations import service
@@ -18,7 +18,7 @@ def listConversations(
     limit: int = Query(default=30, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     conversations = session.scalars(
         select(Conversation)
@@ -38,7 +38,7 @@ def listConversations(
 def createConversation(
     payload: ConversationInput,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     validateConditions(session, user, payload.travelConditions)
     conversation = Conversation(
@@ -53,7 +53,7 @@ def createConversation(
 
 @router.get("/{conversationId}", response_model=ConversationResponse)
 def getConversation(
-    conversationId: str, user: User = Depends(currentUser), session: Session = Depends(getSession)
+    conversationId: str, user: User = Depends(currentUser), session: Session = DatabaseSession
 ):
     return record(requireOwner(session, Conversation, conversationId, user.id))
 
@@ -63,7 +63,7 @@ def replaceConversation(
     conversationId: str,
     payload: ConversationInput,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     conversation = requireOwner(session, Conversation, conversationId, user.id)
     validateConditions(session, user, payload.travelConditions)
@@ -75,7 +75,7 @@ def replaceConversation(
 
 @router.delete("/{conversationId}", status_code=204)
 def deleteConversation(
-    conversationId: str, user: User = Depends(currentUser), session: Session = Depends(getSession)
+    conversationId: str, user: User = Depends(currentUser), session: Session = DatabaseSession
 ):
     session.delete(requireOwner(session, Conversation, conversationId, user.id))
     return Response(status_code=204)
@@ -87,7 +87,7 @@ def listMessages(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     requireOwner(session, Conversation, conversationId, user.id)
     messages = session.scalars(
@@ -105,7 +105,7 @@ def createMessage(
     conversationId: str,
     payload: MessageInput,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     return service.createMessage(session, user, conversationId, payload)
 
@@ -116,7 +116,7 @@ def createResponse(
     payload: ResponseInput,
     request: Request,
     user: User = Depends(currentUser),
-    session: Session = Depends(getSession),
+    session: Session = DatabaseSession,
 ):
     return service.createResponse(
         session, user, conversationId, payload.messageId, request.app.state.travelAgent

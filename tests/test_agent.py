@@ -1527,3 +1527,105 @@ def testAccountDeletionRemovesConversationsAndTurns(client, catalog):
         assert session.scalar(select(Conversation)) is None
         assert session.scalar(select(Message)) is None
         assert session.scalar(select(AiJob)) is None
+
+
+def testAcceptedSceneDescriptionIsSearchedAndUnreviewedOneIsNot(catalog):
+    with catalog.state.sessionFactory() as session:
+        accepted = session.get(Photo, "nongol-alley")
+        accepted.aiMetadata = {
+            **accepted.aiMetadata,
+            "scene": {
+                "description": "담벼락 앞에 빨간 우체통이 서 있다.",
+                "elements": ["조형물"],
+                "mood": ["따뜻함"],
+                "reviewStatus": "accepted",
+            },
+        }
+        pending = session.get(Photo, "harbor-boats")
+        pending.aiMetadata = {**pending.aiMetadata, "scene": {"description": "초록 우산이 보인다."}}
+        session.commit()
+        index = getIndex(session)
+        assert [item["photoId"] for item in searchPhotos(index, query="우체통")["items"]] == [
+            "nongol-alley"
+        ]
+        # The reviewed mood word is found as well, not only the sentence.
+        assert "nongol-alley" in {
+            item["photoId"] for item in searchPhotos(index, query="따뜻함")["items"]
+        }
+        assert searchPhotos(index, query="우산")["items"] == []
+
+
+def testPlanIsNotQueuedOnAnEndTimeTheUserNeverGave(context):
+    # A start time and nothing else: the model's 17:00 is its own idea.
+    context.userTexts = ["내일 10시에 출발해서 대중교통으로 일정 짜줘"]
+    asked = runTool(context, "propose_plan", plan())
+    assert (asked["error"], asked["missing"], asked["askUserFor"]) == (
+        "missing_trip_details",
+        ["endTime"],
+        ["종료 시각"],
+    )
+    # "오후 3시" is a clock time, not a span of the afternoon.
+    context.userTexts = ["내일 오후 3시에 출발, 대중교통으로"]
+    late = plan(startsAt=tomorrow(15), endsAt=tomorrow(19))
+    assert runTool(context, "propose_plan", late)["missing"] == ["endTime"]
+    # The hours given were 10 and 5; a plan from 9 is not what was said.
+    context.userTexts = ["내일 10시부터 5시까지 대중교통으로"]
+    early = plan(startsAt=tomorrow(9))
+    assert runTool(context, "propose_plan", early)["missing"] == ["startTime"]
+    assert context.session.scalar(select(AiJob)) is None
+    # A span in words is enough for both ends.
+    for said, start, end in (
+        ("내일 오후에 대중교통으로 다녀올게", 13, 18),
+        ("내일 10시부터 3시간 동안 대중교통으로", 10, 13),
+        ("내일 하루 종일 대중교통으로", 9, 18),
+    ):
+        context.userTexts = [said]
+        queued = runTool(
+            context, "propose_plan", plan(startsAt=tomorrow(start), endsAt=tomorrow(end))
+        )
+        assert "jobId" in queued, (said, queued)
+        job = context.session.get(AiJob, queued["jobId"])
+        job.status = "completed"
+        context.session.flush()
+
+
+def testPlanDateMustBeTheDateTheUserNamed(context):
+    context.userTexts = ["모레 10시부터 17시까지 대중교통으로 일정 짜줘"]
+    wrong = runTool(context, "propose_plan", plan())
+    assert (wrong["error"], wrong["userSaid"]) == ("trip_date_mismatch", "모레")
+    dayAfter = utcNow().astimezone(KST) + timedelta(days=2)
+    right = plan(
+        startsAt=dayAfter.replace(hour=10, minute=0).isoformat(),
+        endsAt=dayAfter.replace(hour=17, minute=0).isoformat(),
+    )
+    queued = runTool(context, "propose_plan", right)
+    assert "jobId" in queued
+    context.session.get(AiJob, queued["jobId"]).status = "completed"
+    context.session.flush()
+    context.userTexts = [f"{dayAfter.month}월 {dayAfter.day}일 10시부터 17시까지 대중교통으로"]
+    assert (
+        runTool(context, "propose_plan", plan())["userSaid"]
+        == f"{dayAfter.month}월 {dayAfter.day}일"
+    )
+    assert "jobId" in runTool(context, "propose_plan", right)
+
+
+def testConversationIsNamedAfterItsFirstMessage(client, catalog):
+    catalog.state.agentClient = ScriptedClient("하나", "둘")
+    credentials = register(client)
+    conversationId = startConversation(client, credentials)
+    long = "묵호역 주변에서 노을이 예쁘게 보이는 사진 스팟을 세 군데만 골라서 알려 주면 좋겠어"
+    say(client, credentials, conversationId, f"  {long}  ", "r1")
+    say(client, credentials, conversationId, "다른 이야기", "r2")
+    listed = client.get("/api/v1/conversations", headers=credentials).json()["items"]
+    assert [item["id"] for item in listed] == [conversationId]
+    assert listed[0]["title"] == long[:39] + "…" and len(listed[0]["title"]) == 40
+    # A title the client chose is kept.
+    named = client.post("/api/v1/conversations", json={"title": "겨울 묵호"}, headers=credentials)
+    catalog.state.agentClient = ScriptedClient("셋")
+    say(client, credentials, named.json()["id"], "안녕", "r1")
+    titles = {
+        item["title"]
+        for item in client.get("/api/v1/conversations", headers=credentials).json()["items"]
+    }
+    assert "겨울 묵호" in titles

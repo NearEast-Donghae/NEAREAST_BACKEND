@@ -27,6 +27,14 @@ HISTORY_CHARACTERS = 6000
 LAST_RESULT_ITEMS = 12
 STATE_STOPS = 12
 WEEKDAYS = "월화수목금토일"
+# The title a conversation is created with until its first message names it.
+DEFAULT_TITLE = "새 출사 여행"
+TITLE_LENGTH = 40
+
+
+def titleFrom(content):
+    line = " ".join(content.split())
+    return line if len(line) <= TITLE_LENGTH else line[: TITLE_LENGTH - 1] + "…"
 
 
 def requestKey(user, conversationId, clientRequestId):
@@ -82,6 +90,13 @@ def createTurn(session, user, conversationId, payload, settings):
     if active and active.status == "running" and not expired(active):
         raise HTTPException(409, {"code": "turn_in_progress", "turnId": active.id})
     enforceRateLimit(session, user, settings)
+    isFirstMessage = (
+        session.scalar(select(Message.id).where(Message.conversationId == conversationId).limit(1))
+        is None
+    )
+    if isFirstMessage and conversation.title == DEFAULT_TITLE:
+        # The list of earlier conversations shows what each one was about.
+        conversation.title = titleFrom(payload.content)
     message = Message(
         conversationId=conversationId,
         role="user",

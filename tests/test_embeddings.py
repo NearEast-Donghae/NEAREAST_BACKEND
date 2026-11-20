@@ -103,6 +103,7 @@ def testEmbeddedTextKeepsWhatAPlaceIsAndDropsItsName(catalog):
                     "mood": ["고요함"],
                     "timeOfDay": "골든아워",
                     "weather": "불명",
+                    "reviewStatus": "accepted",
                 },
             }
         )
@@ -113,6 +114,14 @@ def testEmbeddedTextKeepsWhatAPlaceIsAndDropsItsName(catalog):
             "키워드: 등대, 일출, 바다, 고요함, 골든아워"
         )
         assert "묵호" not in text and "동해" not in text and "불명" not in text
+        # A scene nobody has accepted yet does not shape what the photo is found by.
+        pending = Photo(
+            aiMetadata={
+                "caption": "등대",
+                "scene": {"description": "검토 전 설명", "elements": ["눈"]},
+            }
+        )
+        assert embeddingText(pending, [], rules) == "등대"
         cave = Photo(description="천곡황금박쥐동굴 내부 조명", aiMetadata={})
         assert embeddingText(cave, [], rules) == "동굴 내부 조명"
         # Two-letter names are too easily ordinary words to be removed.

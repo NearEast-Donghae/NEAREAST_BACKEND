@@ -655,6 +655,53 @@ STATED_DETAILS = [
 ]
 
 
+RELATIVE_DAYS = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
+PART_OF_DAY = r"오전|오후|아침|저녁|밤|새벽|낮"
+CLOCK_HOUR = (
+    rf"(?:{PART_OF_DAY})?\s*(\d{{1,2}})\s*시(?!간)(?:\s*\d{{1,2}}\s*분|\s*반)?|(\d{{1,2}}):\d{{2}}"
+)
+# Words that set how long the trip lasts without naming a clock time.
+TRIP_SPAN = rf"종일|하루|반나절|{PART_OF_DAY}|점심|\d+\s*시간"
+
+
+def unstatedTimes(said, startsAt, endsAt):
+    """Which of the trip's start and end the user never actually gave.
+
+    The model must fill both fields, so a missing one arrives as a plausible invention. Each is
+    accepted only when its hour was said, or when the user gave a span such as "오전" or "종일".
+    """
+    hours = [int(first or second) % 12 for first, second in re.findall(CLOCK_HOUR, said)]
+    # "오후 3시" is a clock time; only a part of day standing alone describes a span.
+    spanGiven = bool(re.search(TRIP_SPAN, re.sub(CLOCK_HOUR, " ", said)))
+    start, end = startsAt.astimezone(KST).hour % 12, endsAt.astimezone(KST).hour % 12
+    missing = {}
+    if not spanGiven and start not in hours:
+        missing["startTime"] = "시작 시각"
+    if not spanGiven and (end not in hours or (len(hours) < 2 and end == start)):
+        missing["endTime"] = "종료 시각"
+    return missing
+
+
+def statedDateProblem(said, startsAt):
+    """The date the user named, when the model's start date is a different one."""
+    today = utcNow().astimezone(KST).date()
+    given = startsAt.astimezone(KST).date()
+    explicit = [
+        (int(month), int(day))
+        for month, day in re.findall(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일", said)
+    ]
+    if explicit:
+        return (
+            None
+            if (given.month, given.day) in explicit
+            else f"{explicit[0][0]}월 {explicit[0][1]}일"
+        )
+    relative = [word for word in RELATIVE_DAYS if word in said]
+    if len(relative) == 1 and given != today + timedelta(days=RELATIVE_DAYS[relative[0]]):
+        return relative[0]
+    return None
+
+
 def proposePlanTool(context, arguments):
     said = " ".join(context.userTexts or [context.message])
     questions = {
@@ -683,6 +730,21 @@ def proposePlanTool(context, arguments):
         return {"error": "trip_already_ended", "now": utcNow().astimezone(KST).isoformat()}
     if endsAt - startsAt > timedelta(days=MAX_TRIP_DAYS):
         return {"error": "trip_exceeds_seven_days"}
+    questions = unstatedTimes(said, startsAt, endsAt)
+    if questions:
+        return {
+            "error": "missing_trip_details",
+            "missing": list(questions),
+            "askUserFor": list(questions.values()),
+            "note": "사용자가 직접 말하지 않은 값이다. 추측해서 다시 호출하지 말고 사용자에게 묻는다.",
+        }
+    wrongDate = statedDateProblem(said, startsAt)
+    if wrongDate:
+        return {
+            "error": "trip_date_mismatch",
+            "userSaid": wrongDate,
+            "note": "startsAt의 날짜가 사용자가 말한 날짜와 다르다. state.now 기준으로 다시 계산해 호출한다.",
+        }
     endpoints = {}
     for fieldName, name in (
         ("startPlaceId", arguments.startPlace),
