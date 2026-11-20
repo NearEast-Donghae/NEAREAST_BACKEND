@@ -299,7 +299,9 @@ class TravelPlan(Base):
     createdAt = Column(DateTime(timezone=True), nullable=False, default=utcNow)
     updatedAt = Column(DateTime(timezone=True), nullable=False, default=utcNow, onupdate=utcNow)
     __table_args__ = (
-        CheckConstraint("\"transportMode\" IN ('public_transit','car')", name="transport_mode"),
+        CheckConstraint(
+            "\"transportMode\" IN ('public_transit','car','walk')", name="transport_mode"
+        ),
         CheckConstraint(
             '"endsAt" IS NULL OR "startsAt" IS NULL OR "endsAt" > "startsAt"', name="time_order"
         ),

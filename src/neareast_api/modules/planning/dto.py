@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, create_model
 
 from neareast_api.modules.auth.dto import InputDto
 from neareast_api.modules.plans.dto import TravelConditions
@@ -18,6 +18,14 @@ class RevisionRequest(InputDto):
     clientRequestId: str = Field(min_length=1, max_length=64)
     expectedRevision: int = Field(ge=1)
     instruction: str = Field(min_length=1, max_length=4000)
+
+
+class RoutePreviewRequest(InputDto):
+    placeIds: list[str] = Field(min_length=2, max_length=12)
+    mode: Literal["walk", "car", "public_transit"] = "walk"
+    optimize: bool = False
+    # Bus and train answers depend on the time of day; omitted means now.
+    departureAt: AwareDatetime | None = None
 
 
 class PhotoChoice(InputDto):
