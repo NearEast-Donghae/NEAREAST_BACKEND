@@ -178,3 +178,10 @@ class PlanResponse(PlanSummary):
 
 class RecommendationResponse(Page[PhotoResponse]):
     basis: str
+
+
+class SimilarPhoto(OutputDto):
+    photo: PhotoResponse
+    score: float
+    sharedTagIds: list[str]
+    samePlace: bool

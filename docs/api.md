@@ -11,6 +11,7 @@
 | 프로필 | GET, PATCH /users/me |
 | 회원 탈퇴 | DELETE /users/me (계정·세션·보관·대화·일정·올린 사진과 원본 파일 삭제) |
 | 사진 온보딩 후보 | GET /photos?collection=catalog, GET /tags |
+| 비슷한 사진 | GET /similar-photos?photoId=a&photoId=b&limit=12 (태그·AI 설명의 장면 특성 기준, 장소명은 빼고 비교, 한 장소 최대 2장) |
 | 온보딩 완료/복원 | PUT, GET /users/me/onboarding |
 | 직접 취향 변경 | PUT, GET /users/me/preferences |
 | 지도 추천 사진 | GET /users/me/photo-recommendations?tagId=sea |
