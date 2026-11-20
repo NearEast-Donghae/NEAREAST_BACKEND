@@ -8,6 +8,7 @@ Neary는 사용자의 말을 듣고 도구를 골라 호출한 뒤 답한다. �
 2. `POST /conversations/{conversationId}/turns`로 말을 보낸다. 바로 `202`와 턴 id가 돌아온다.
 3. `GET /conversations/{conversationId}/turns/{turnId}`를 `status`가 `completed`나 `failed`가 될 때까지 0.7~1초 간격으로 조회한다. 보통 3~5초 안에 끝난다.
 4. 지난 대화는 `GET /conversations/{conversationId}/messages`로 다시 불러온다. 답변의 `attachments`에 카드가 그대로 들어 있다.
+5. 대화를 다시 열 때는 `GET /conversations/{conversationId}`도 함께 조회한다. `tripPhotoIds`는 그 대화에 담아 둔 사진(지워졌거나 숨긴 사진은 빠진다)이고, `activeTurnId`는 아직 답하고 있는 턴이다. 값이 있으면 3번처럼 그 턴을 조회해 답을 이어 받는다. 답할 프로세스가 죽은 턴은 `null`로 온다.
 
 ### 말 보내기
 

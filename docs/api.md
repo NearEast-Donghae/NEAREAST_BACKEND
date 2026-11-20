@@ -28,7 +28,7 @@
 | 사진 보관 | PUT/DELETE /users/me/saved-photos/{photoId}, GET /users/me/saved-photos |
 | 장소 보관 | PUT/DELETE /users/me/saved-places/{placeId}, GET /users/me/saved-places |
 | 대화 목록·생성 | GET, POST /conversations |
-| 대화 상세·조건 교체·삭제 | GET, PUT, DELETE /conversations/{id} |
+| 대화 상세·조건 교체·삭제 | GET, PUT, DELETE /conversations/{id} (상세에는 다시 열 때 쓰는 `tripPhotoIds`, `activeTurnId` 포함) |
 | 메시지 기록·복원 | POST, GET /conversations/{id}/messages |
 | AI 응답 요청 | POST /conversations/{id}/responses `{messageId}` |
 | 계획 저장·목록 | POST, GET /plans |

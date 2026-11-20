@@ -76,6 +76,19 @@ def visibleTripPhotos(session, photoIds):
     ]
 
 
+def resumeState(session, conversation):
+    """The collected photos and the turn still being answered, for reopening a conversation."""
+    state = conversation.agentState or {}
+    active = session.get(AiJob, state["activeTurnId"]) if state.get("activeTurnId") else None
+    isRunning = active is not None and active.status == "running" and not expired(active)
+    return {
+        # Photos deleted or hidden since they were collected are left out.
+        "tripPhotoIds": visibleTripPhotos(session, state.get("tripPhotoIds") or []),
+        # A turn whose process died is not reported: nothing will ever answer it.
+        "activeTurnId": active.id if isRunning else None,
+    }
+
+
 def createTurn(session, user, conversationId, payload, settings):
     conversation = requireOwner(session, Conversation, conversationId, user.id)
     key = requestKey(user, conversationId, payload.clientRequestId)
