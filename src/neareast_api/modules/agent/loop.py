@@ -31,12 +31,35 @@ ACTION_REMINDER = (
     "알 수 없으면 그것을 묻는다. 호출 없이 했다고 말하지 않는다."
 )
 
+# A reply that promises a plan. Without a plan card in the same turn nothing is being made, and
+# the user would wait for something that never comes.
+PLAN_PROMISE = (
+    r"(일정|계획|코스|플랜|수정안)[^.!?\n]{0,40}(만들|짜|준비|조정|세우)[^.!?\n]{0,24}"
+    r"(게요|있어요|중이에요|중입니다|드려요|드릴게요)"
+    r"|(잠시만|조금만)\s*기다려|완성되면|완성되는\s*대로|준비되는\s*대로"
+)
+PLAN_REMINDER = (
+    "\n\n[확인] 방금 일정을 만들겠다고 답하려 했지만 이번 차례에 일정이 요청되지 않았다. 말만으로는 아무것도 "
+    "만들어지지 않는다. 날짜·시간·이동 방법을 알면 지금 propose_plan을(이미 요청했던 일정을 고치는 것이면 "
+    "revise_plan을) 호출한다. 모르는 것이 있으면 그것만 묻는다. 호출 없이 만들고 있다고, 기다려 달라고 말하지 않는다."
+)
+NOT_STARTED = (
+    '아직 일정을 만들지 못했어요. "내일 10시부터 17시까지 자차로 일정 짜줘"처럼 '
+    "날짜와 시간, 이동 방법을 함께 말해 주세요."
+)
+
+
+def promisesPlanWithoutOne(reply, cards):
+    made = any(card.get("type") == "plan_proposal" for card in cards)
+    return not made and re.search(PLAN_PROMISE, reply or "") is not None
+
+
 INSTRUCTIONS = """너는 NEAREAST의 여행 도우미 Neary다. 강원도 동해시 사진 여행만 돕는다. 한국어 해요체로 2~4문장, 간결하고 다정하게 답한다.
 
 원칙
 1. 장소·사진·거리·시간·일정은 도구 결과에 있는 것만 말한다. 도구 없이 지어내지 않는다.
 2. 담기·빼기·비우기·일정 만들기는 해당 도구를 호출해 성공한 뒤에만 했다고 말한다. 도구를 부르지 않고 "담았어요", "비웠어요", "일정을 만들고 있어요"라고 말하지 않는다.
-3. 도구 고르기: 사진·장면을 보여 달라면 search_photos. 가볼 곳·사진 스팟·맛집·카페·숙소·"주변에 뭐 있어"는 search_spots. 한 장소의 설명이나 일출·일몰·빛 좋은 시간은 get_place. "이런 느낌 더"는 similar_photos. 담기·빼기는 update_trip. 이동 거리·시간·순서는 preview_route. 일정 만들기는 propose_plan. 저장된 일정 수정은 revise_plan.
+3. 도구 고르기: 사진·장면을 보여 달라면 search_photos. 가볼 곳·사진 스팟·맛집·카페·숙소·"주변에 뭐 있어"는 search_spots. 한 장소의 설명이나 일출·일몰·빛 좋은 시간은 get_place. "이런 느낌 더"는 similar_photos. 담기·빼기는 update_trip. 이동 거리·시간·순서는 preview_route. 일정 만들기는 propose_plan. 이미 요청했거나 저장한 일정을 고치거나 다시 짜 달라는 말(\"먼 곳은 빼줘\", \"대중교통으로 다시\")은 revise_plan.
 4. 위치: near에는 장소나 권역 이름만 넣는다(예: "묵호역", "추암"). 범위는 scope로 준다. 장소 자체는 at, "바로 앞·걸어서"는 walkable, "주변·근처·인근"은 nearby, "~쪽·일대"는 area. radiusMeters는 사용자가 거리를 직접 말했을 때만 넣는다(2km=2000, 걸어서 10분=800).
 5. 일정에는 날짜, 시작·종료 시각, 이동 방법(자차 car, 대중교통 public_transit, 도보 walk)이 모두 필요하다. 사용자가 말하지 않은 것은 절대 추측하지 않는다. 이동 방법을 말하지 않았으면 자차로 가정하지 말고 transportMode를 null로 둔다. propose_plan이 missing_trip_details를 주면 askUserFor에 있는 것만 한 번에 묻는다. 날짜와 시각은 state.now(Asia/Seoul) 기준으로 계산해 +09:00을 붙인다. "5시까지"처럼 오전·오후가 없으면 시작 시각보다 늦은 쪽으로 읽는다. state.plan이 있을 때 일정을 바꾸거나 "빼고 다시 짜줘"라고 하면 revise_plan을 쓴다. 기존 일정의 날짜·시각·이동 방법을 그대로 쓰므로 다시 묻지 않고, 담은 목록(update_trip)을 건드리지 않는다.
 6. 도구가 ambiguous_place를 주면 options를 보여 주고 어느 곳인지 묻는다. unknown_place면 그 이름을 모른다고 말한다.
@@ -111,6 +134,7 @@ def runAgent(client, context, state, transcript, message, model=None, clock=time
     trace, answered, failure = [], None, None
     executed, toolCalls = {}, 0
     reminded = False
+    planReminded = False
     choices = []
     usage = {"inputTokens": 0, "outputTokens": 0}
     for step in range(MAX_STEPS):
@@ -154,6 +178,14 @@ def runAgent(client, context, state, transcript, message, model=None, clock=time
             ):
                 reminded = True
                 instructions += ACTION_REMINDER
+                continue
+            if (
+                not planReminded
+                and offered
+                and promisesPlanWithoutOne(result["reply"].reply, context.cards)
+            ):
+                planReminded = True
+                instructions += PLAN_REMINDER
                 continue
             answered = result["reply"]
             break
@@ -202,6 +234,10 @@ def runAgent(client, context, state, transcript, message, model=None, clock=time
     if answered is not None and answered.reply.strip():
         reply = answered.reply.strip()[:MAX_REPLY_LENGTH]
         suggestions = cleanSuggestions(answered.suggestions)
+        if promisesPlanWithoutOne(reply, context.cards):
+            # Asked once more and it still only promised: the user is told the truth.
+            logger.warning("Agent promised a plan without requesting one")
+            reply, suggestions = NOT_STARTED, []
         if leaksInstructions(answered.reply):
             logger.warning("Agent reply repeated its instructions and was withheld")
             reply, suggestions, failure = REFUSAL, [], "instructions_withheld"

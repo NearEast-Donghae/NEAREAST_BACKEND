@@ -846,10 +846,35 @@ def testCityWideSearchIgnoresARadiusInsteadOfFailing(context):
     assert runTool(context, "search_spots", spots(near="묵호역", scope="at"))["fields"] == ["scope"]
 
 
-def testRevisePlanNeedsAConfirmedPlanOfThisConversation(context):
-    assert runTool(context, "revise_plan", {"request": "등대 빼줘"}) == {
-        "error": "no_confirmed_plan"
-    }
+def testRevisingBeforeAnythingIsSavedPlansTheSameTripAgain(context):
+    # Nothing saved and nothing asked for yet: there is no trip to plan again.
+    assert runTool(context, "revise_plan", {"request": "먼 곳은 빼줘"})["error"] == (
+        "no_plan_to_revise"
+    )
+    context.userTexts = STATED
+    context.trip[:] = ["harbor-dawn", "chotdae-sunrise"]
+    first = runTool(context, "propose_plan", plan(transportMode="walk"))
+    job = context.session.get(AiJob, first["jobId"])
+    # The planner could not fit it. The user asks again in other words.
+    job.status, job.result = "completed", {"feasible": False}
+    context.session.flush()
+    context.cards.clear()
+    again = runTool(context, "revise_plan", {"request": "먼 곳은 빼고 대중교통으로 다시 짜줘"})
+    retry = context.session.get(AiJob, again["jobId"])
+    assert retry.id != job.id and retry.status == "queued"
+    # The same dates and hours, the way to travel the user now named, the collected places as wishes.
+    assert retry.input["conditions"]["startsAt"] == job.input["conditions"]["startsAt"]
+    assert retry.input["conditions"]["endsAt"] == job.input["conditions"]["endsAt"]
+    assert retry.input["conditions"]["transportMode"] == "public_transit"
+    assert retry.input["conditions"]["requiredPlaceIds"] == []
+    assert retry.input["wishedPlaceIds"] == ["mukho_harbor", "chotdae"]
+    assert retry.input["instruction"] == "먼 곳은 빼고 대중교통으로 다시 짜줘"
+    # A plan card is shown: something is really being made.
+    assert context.cards[-1] == {"type": "plan_proposal", "jobId": retry.id, "status": "queued"}
+    assert context.state["proposalJobId"] == retry.id
+
+
+def testRevisePlanRevisesTheConfirmedPlanOfThisConversation(context):
     saved = TravelPlan(
         userId=context.user.id,
         conversationId=context.conversation.id,
@@ -1037,6 +1062,32 @@ def testFailureAfterToolsStillShowsWhatWasFound(context):
     assert (
         outcome["cards"][0]["title"] == "묵호역 사진" and outcome["errorCode"] == "openai_timeout"
     )
+
+
+def testPromisingAPlanWithoutRequestingOneIsNotPassedOn(context):
+    promise = "동해역과 묵호등대로 도보 일정을 새로 만들어 드릴게요. 잠시만 기다려 주세요."
+    # Reminded once, the model requests the plan after all: the promise is then true.
+    context.userTexts = STATED
+    context.trip[:] = ["harbor-dawn"]
+    kept = ScriptedClient(promise, [("propose_plan", plan())], "일정을 만들고 있어요.")
+    outcome = run(context, kept, message=STATED[0])
+    assert "[확인]" not in kept.calls[0]["instructions"]
+    assert "propose_plan" in kept.calls[1]["instructions"].split("[확인]")[1]
+    assert outcome["reply"] == "일정을 만들고 있어요."
+    assert [card["type"] for card in outcome["cards"]] == ["plan_proposal"]
+
+
+def testAPromiseThatStaysEmptyIsReplacedByTheTruth(context):
+    promise = "일정을 준비 중이에요. 완성되는 대로 알려 드릴게요."
+    # Asked again for the trip change, asked again for the plan: it only ever promises.
+    empty = ScriptedClient(promise, promise, promise)
+    outcome = run(context, empty, message="먼 곳은 빼줘")
+    # Nothing was requested, so nobody is told to wait.
+    assert "기다려" not in outcome["reply"] and "준비 중" not in outcome["reply"]
+    assert "아직 일정을 만들지 못했어요" in outcome["reply"] and outcome["cards"] == []
+    # An ordinary answer that mentions a plan is left alone.
+    plain = ScriptedClient("일정을 짜려면 날짜와 이동 방법을 알려 주세요.")
+    assert run(context, plain, message="일정 짜줘")["reply"].startswith("일정을 짜려면")
 
 
 def testCrashingToolDoesNotEndTheTurn(context, monkeypatch):
