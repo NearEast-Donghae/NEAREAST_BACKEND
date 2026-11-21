@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 from conftest import register
+from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -735,3 +736,31 @@ def testPreviewLooksUpEachLegAtTheTimeTheTravellerGetsThere(session):
     # A straight-line leg has no travel time to add, so the next leg keeps the last known moment.
     assert fallback["legs"][0]["durationSeconds"] is None
     assert broken.departures[-1][2] == start
+
+
+def testQuotaRefusalBecomesALabelledEstimateOnlyWhenAskedFor(app):
+    harbor, lighthouse = plannedStop(HARBOR), plannedStop(LIGHTHOUSE)
+    departure = tomorrowAt(10)
+    with app.state.sessionFactory() as session:
+        strict = TmapRoutes(
+            session, app.state.settings.model_copy(update={"tmapApiKey": SecretStr("")})
+        )
+        with pytest.raises(AiFailure) as refused:
+            strict.findRoute(harbor, lighthouse, departure, "car")
+        assert refused.value.code == "tmap_key_missing"
+        lenient = TmapRoutes(
+            session,
+            app.state.settings.model_copy(
+                update={"tmapApiKey": SecretStr(""), "routeEstimateFallback": True}
+            ),
+        )
+        drive = lenient.findRoute(harbor, lighthouse, departure, "car")
+        walk = lenient.findRoute(harbor, lighthouse, departure, "walk")
+        assert drive["estimated"] and drive["provider"] == "estimate" and drive["geometry"] is None
+        assert "어림" in drive["notice"]
+        # The same guessed distance, walked far more slowly than driven.
+        assert drive["distanceMeters"] == walk["distanceMeters"] > 0
+        assert walk["durationSeconds"] > 5 * drive["durationSeconds"] > 0
+        assert walk["walkingSeconds"] == walk["durationSeconds"] and drive["walkingSeconds"] == 0
+        # A guess is never kept as if it were a route.
+        assert lenient.cachedRoute(harbor, lighthouse, departure, "car") is None

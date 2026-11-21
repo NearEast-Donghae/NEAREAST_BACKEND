@@ -160,6 +160,55 @@ def cacheId(origin, destination, mode, departureAt):
     return hashlib.sha256(json.dumps(keyPayload).encode()).hexdigest()
 
 
+# The provider refused for a reason that has nothing to do with these two places.
+ESTIMATED_WHEN = {
+    "tmap_http_401",
+    "tmap_http_403",
+    "tmap_http_429",
+    "tmap_key_missing",
+    "transit_key_missing",
+    "route_call_budget_exhausted",
+    "tmap_connection_or_response_error",
+}
+# Roads are longer than the straight line between two points.
+DETOUR_FACTOR = 1.4
+# Door to door, in metres per second: a walk, a drive through town with lights, a bus with its wait.
+ESTIMATE_SPEEDS = {"walk": 1.2, "car": 7.0, "public_transit": 4.0}
+ESTIMATE_NOTICE = (
+    "경로 조회를 쓸 수 없어 직선거리로 어림한 값입니다. 실제 거리와 시간은 다를 수 있습니다."
+)
+
+
+def estimatedRoute(origin, destination, mode, reason):
+    """A stand-in for a route the provider would not give. Never stored: the next request asks again."""
+    earthRadius = 6371000
+    latitudes = math.radians(origin["latitude"]), math.radians(destination["latitude"])
+    halfLatitude = (latitudes[1] - latitudes[0]) / 2
+    halfLongitude = math.radians(destination["longitude"] - origin["longitude"]) / 2
+    arc = (
+        math.sin(halfLatitude) ** 2
+        + math.cos(latitudes[0]) * math.cos(latitudes[1]) * math.sin(halfLongitude) ** 2
+    )
+    meters = 2 * earthRadius * math.asin(math.sqrt(arc)) * DETOUR_FACTOR
+    seconds = int(meters / ESTIMATE_SPEEDS[mode])
+    return {
+        "durationSeconds": seconds,
+        "distanceMeters": int(meters),
+        # Unknown for a bus ride; a long guess here would wrongly trip the walking limit.
+        "walkingSeconds": seconds if mode == "walk" else 0,
+        "geometry": None,
+        "segments": [],
+        "provider": "estimate",
+        "estimated": True,
+        "estimateReason": reason,
+        "sourceUrl": None,
+        "fetchedAt": utcNow().isoformat(),
+        "validUntil": None,
+        "cached": False,
+        "notice": ESTIMATE_NOTICE,
+    }
+
+
 class TmapRoutes:
     def __init__(self, session, settings):
         self.session = session
@@ -192,6 +241,15 @@ class TmapRoutes:
         self.session.flush()
 
     def findRoute(self, origin, destination, departureAt, mode):
+        try:
+            return self.providerRoute(origin, destination, departureAt, mode)
+        except AiFailure as error:
+            if not self.settings.routeEstimateFallback or error.code not in ESTIMATED_WHEN:
+                raise
+            logger.warning("TMAP %s route estimated after %s", mode, error.code)
+            return estimatedRoute(origin, destination, mode, error.code)
+
+    def providerRoute(self, origin, destination, departureAt, mode):
         if origin["placeId"] == destination["placeId"]:
             return {
                 "durationSeconds": 0,
