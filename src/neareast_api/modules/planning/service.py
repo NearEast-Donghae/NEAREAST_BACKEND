@@ -227,6 +227,17 @@ def generateProposal(session, job, client, settings, routeProvider=None):
         context["retryInstruction"] = (
             "실제 이동 조회에서 불가능했다. 필수 장소와 명시 시간을 유지하고 선택 장소 수/순서/체류를 조정하라."
         )
+    # What was given up to make the days fit is said, never hidden.
+    loosened = {day.get("relaxed") for day in result["days"]} - {None}
+    adjustments = []
+    if loosened:
+        adjustments.append(
+            "시간 안에 다 들르도록, 빛이 좋은 시간대에 맞추지 않고 순서대로 이었어요."
+        )
+    if "light_and_stay" in loosened:
+        adjustments.append(
+            "시간이 빠듯해 머무는 시간을 줄였어요. 여유를 원하면 장소를 빼거나 시간을 늘려 주세요."
+        )
     requiredIds = set(intent.conditions.requiredPlaceIds)
     scheduledIds = {stop["placeId"] for day in result["days"] for stop in day.get("stops", [])}
     if not requiredIds.issubset(scheduledIds):
@@ -244,7 +255,8 @@ def generateProposal(session, job, client, settings, routeProvider=None):
             "title": intent.title,
             "conditions": intent.conditions.model_dump(mode="json"),
             "explanation": intent.explanation,
-            "assumptions": intent.assumptions,
+            "assumptions": adjustments + list(intent.assumptions),
+            "adjustments": adjustments,
             "endpointRecommendations": endpoints,
             "requiresConfirmation": True,
             "verificationStatus": "partial" if result["feasible"] else "unverified",

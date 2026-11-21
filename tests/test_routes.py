@@ -639,8 +639,33 @@ def testMealBreakIsDroppedAndReportedWhenTheDayIsTooFull():
     impossible = scheduleDay(
         spots, harbor, harbor, tomorrowAt(10), tomorrowAt(14), "car", None, TenMinuteDrives()
     )
-    assert impossible["feasible"] is False
-    assert impossible["reasons"] == ["trip_end_exceeded"]
+    # A day too short for the stays as asked is still planned, with the stays cut short...
+    assert impossible["feasible"] and impossible["relaxed"] == "light_and_stay"
+    assert impossible["mealBreaksOmitted"] is True
+    stays = [
+        (datetime.fromisoformat(stop["departureAt"]) - datetime.fromisoformat(stop["arrivalAt"]))
+        for stop in impossible["stops"]
+    ]
+    assert all(timedelta(minutes=15) <= stay < timedelta(minutes=60) for stay in stays)
+    # ...and only refused when even the shortest visits cannot fit.
+    hopeless = scheduleDay(
+        spots, harbor, harbor, tomorrowAt(10), tomorrowAt(11), "car", None, TenMinuteDrives()
+    )
+    assert hopeless["feasible"] is False
+    assert "trip_end_exceeded" in hopeless["reasons"]
+    # A stop whose light has already passed is visited anyway: the light is a wish, not a rule.
+    afterSunrise = scheduleDay(
+        [plannedSpot(ALLEY, lightBand="sunrise")],
+        harbor,
+        harbor,
+        tomorrowAt(10),
+        tomorrowAt(14),
+        "car",
+        None,
+        TenMinuteDrives(),
+    )
+    assert afterSunrise["feasible"] and afterSunrise["relaxed"] == "light"
+    assert clockTimes(afterSunrise["stops"], "arrivalAt") == [("10:25",)]
     # A day that ends before any meal hour has nothing to omit.
     morning = scheduleDay(
         spots[:1], harbor, harbor, tomorrowAt(9), tomorrowAt(11), "car", None, TenMinuteDrives()
