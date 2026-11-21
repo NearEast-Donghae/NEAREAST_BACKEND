@@ -108,12 +108,23 @@ def mealDue(clock, dayStart, taken):
 
 
 def scheduleOrder(
-    order, origin, destination, startsAt, endsAt, transportMode, walkingLimit, routes, breaks
+    order,
+    origin,
+    destination,
+    startsAt,
+    endsAt,
+    transportMode,
+    walkingLimit,
+    routes,
+    breaks,
+    keepLight=True,
+    stayScale=1.0,
 ):
     """Times for one visit order, or AiFailure naming why it does not fit the day.
 
     `breaks` collects the meal breaks as they are placed, so the caller knows whether a failed
-    attempt contained one; None plans the day without breaks.
+    attempt contained one; None plans the day without breaks. With `keepLight` off a stop is
+    visited when the traveller gets there, whatever the light; `stayScale` shortens the stays.
     """
     withMeals = breaks is not None
     breaks = breaks if withMeals else []
@@ -152,7 +163,9 @@ def scheduleOrder(
         bufferMinutes = 5 if legMode == "walk" else 10 if legMode == "public_transit" else 15
         arrival = legArrival + timedelta(minutes=bufferMinutes)
         lighting = lightWindows(candidate["latitude"], candidate["longitude"], startsAt.date())
-        selectedWindow = lighting["windows"].get(intent.lightBand)
+        selectedWindow = lighting["windows"].get(intent.lightBand) if keepLight else None
+        stayMinutes = max(MINIMUM_STAY_MINUTES, round(intent.stayMinutes * stayScale))
+        stayMinutes = min(stayMinutes, intent.stayMinutes)
         if selectedWindow:
             windowStart = datetime.fromisoformat(selectedWindow["startsAt"])
             windowEnd = datetime.fromisoformat(selectedWindow["endsAt"])
@@ -160,7 +173,7 @@ def scheduleOrder(
             minimumOverlap = min(10, intent.stayMinutes)
             if arrival + timedelta(minutes=minimumOverlap) > windowEnd:
                 raise AiFailure("light_window_missed")
-        departure = arrival + timedelta(minutes=intent.stayMinutes)
+        departure = arrival + timedelta(minutes=stayMinutes)
         if departure > endsAt:
             raise AiFailure("trip_end_exceeded")
         legs.append(
@@ -223,6 +236,17 @@ def scheduleOrder(
     }
 
 
+# How a day that does not fit as asked is loosened, mildest first. The traveller asked for a
+# plan: the light and the length of a stay are wishes, the hours of the trip are not.
+RELAXATIONS = (
+    ("light", {"keepLight": False}),
+    ("light_and_stay", {"keepLight": False, "stayScale": 0.5}),
+)
+MINIMUM_STAY_MINUTES = 15
+# Loosening helps a day that ran out of time or missed its light. It cannot shorten a walk.
+TIME_FAILURES = {"light_window_missed", "trip_end_exceeded", "return_after_trip_end"}
+
+
 def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, walkingLevel, routes):
     options = candidateOrders(spots, origin, destination)
     walkingLimit = walkingLimitSeconds(transportMode, walkingLevel)
@@ -254,6 +278,31 @@ def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, wal
             break
         # The first order that fits the day is used; further orders would only spend calls.
         if fitted:
+            break
+    relaxed = None
+    if not fitted and options and TIME_FAILURES & set(failures):
+        # Loosened plans are tried on the shortest order only: each try may spend route calls.
+        for relaxed, loosening in RELAXATIONS:
+            try:
+                fitted = scheduleOrder(
+                    options[0],
+                    origin,
+                    destination,
+                    startsAt,
+                    endsAt,
+                    transportMode,
+                    walkingLimit,
+                    routes,
+                    None,
+                    **loosening,
+                )
+            except AiFailure as error:
+                if error.code in PROVIDER_FAILURES:
+                    raise
+                failures.append(error.code)
+                continue
+            fitted["mealBreaksOmitted"] = True
+            fitted["relaxed"] = relaxed
             break
     if not fitted:
         return {
