@@ -710,25 +710,45 @@ def plan(**overrides):
 STATED = ["내일 10시부터 17시까지 대중교통으로 일정 짜줘"]
 
 
-def testProposePlanQueuesTheExistingPlannerWithTripPlacesRequired(context):
+def testProposePlanQueuesTheExistingPlannerWithTripPlacesAsWishes(context):
     context.userTexts = STATED
     context.trip[:] = ["harbor-dawn", "chotdae-sunrise"]
     result = runTool(context, "propose_plan", plan(startPlace="묵호역"))
     job = context.session.get(AiJob, result["jobId"])
     assert job.kind == "travel_plan" and job.status == "queued"
     conditions = job.input["conditions"]
-    assert conditions["requiredPlaceIds"] == ["mukho_harbor", "chotdae"]
+    # Collected places are wishes the plan fits in where it can; none was insisted on.
+    assert conditions["requiredPlaceIds"] == []
+    assert job.input["wishedPlaceIds"] == ["mukho_harbor", "chotdae"]
     assert conditions["selectedPhotoIds"] == ["harbor-dawn", "chotdae-sunrise"]
     assert conditions["transportMode"] == "public_transit"
     assert conditions["startPlaceId"] == "mukho_station" and conditions["endPlaceId"] is None
     assert job.input["instruction"] == "바다 위주로 여유 있게"
     assert job.input["conversationId"] == context.conversation.id
-    assert result["requiredPlaces"] == ["묵호항", "촛대바위"]
+    assert result["requiredPlaces"] == [] and result["wishedPlaces"] == ["묵호항", "촛대바위"]
     assert context.state["proposalJobId"] == job.id
     assert context.cards[-1] == {"type": "plan_proposal", "jobId": job.id, "status": "queued"}
     # Only one plan is generated at a time per user.
     busy = runTool(context, "propose_plan", plan())
     assert busy == {"error": "planning_in_progress", "jobId": job.id}
+
+
+def testOnlyPlacesTheUserInsistedOnBecomeRequired(context):
+    context.trip[:] = ["harbor-dawn", "chotdae-sunrise"]
+    # The model names a must, but the user never insisted: it stays a wish.
+    context.userTexts = STATED
+    eager = runTool(context, "propose_plan", plan(mustPlaces=["묵호항"]))
+    job = context.session.get(AiJob, eager["jobId"])
+    assert job.input["conditions"]["requiredPlaceIds"] == []
+    assert job.input["wishedPlaceIds"] == ["mukho_harbor", "chotdae"]
+    job.status = "failed"
+    context.session.flush()
+    context.userTexts = [STATED[0], "묵호항은 꼭 넣어줘"]
+    insisted = runTool(context, "propose_plan", plan(mustPlaces=["묵호항", "없는 곳"]))
+    job = context.session.get(AiJob, insisted["jobId"])
+    assert job.input["conditions"]["requiredPlaceIds"] == ["mukho_harbor"]
+    assert job.input["wishedPlaceIds"] == ["chotdae"]
+    assert insisted["requiredPlaces"] == ["묵호항"]
 
 
 def testProposePlanRejectsImpossibleTimesBeforeQueueing(context):

@@ -223,12 +223,24 @@ def proposalState(session, user, jobId, index=None):
                 for day in days
                 for stop in day.get("stops", [])
             ][:STATE_STOPS]
-            # Hours kept free for a meal; the restaurant is the traveller's choice.
+            # Hours kept free for a meal; the restaurant is the traveller's choice, with the ones
+            # a short walk away named when the catalog knows any.
             summary["meals"] = [
-                {"label": item["label"], "from": hourMinute(item["startsAt"])}
+                {
+                    "label": item["label"],
+                    "from": hourMinute(item["startsAt"]),
+                    **(
+                        {"nearbyRestaurants": [near["name"] for near in item["suggestions"]]}
+                        if item.get("suggestions")
+                        else {}
+                    ),
+                }
                 for day in days
                 for item in day.get("breaks", [])
             ]
+            if result.get("leftOutPlaces"):
+                # Collected places the plan could not fit: Neary says so instead of hiding it.
+                summary["leftOut"] = result["leftOutPlaces"]
             if any(day.get("mealBreaksOmitted") for day in days):
                 summary["mealBreaksOmitted"] = True
             if index is not None:

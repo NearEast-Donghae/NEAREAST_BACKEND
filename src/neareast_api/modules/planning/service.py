@@ -1,3 +1,5 @@
+import logging
+import re
 from collections import Counter
 from datetime import datetime, timedelta
 
@@ -10,17 +12,21 @@ from neareast_api.core.repository import requireOwner
 from neareast_api.db.ai_entities import AiJob
 from neareast_api.db.base import asUtc, utcNow
 from neareast_api.db.entities import Conversation, PlanLeg, TravelPlan, User
-from neareast_api.modules.planning.dto import candidateIntentModel
+from neareast_api.modules.planning.dto import SpotIntent, candidateIntentModel
 from neareast_api.modules.planning.lighting import KST, lightWindows
 from neareast_api.modules.planning.repository import (
     candidateCatalog,
     distanceMeters,
     galleryForPlace,
+    restaurantPlaces,
+    restaurantsNear,
 )
 from neareast_api.modules.planning.routes import TmapRoutes
 from neareast_api.modules.planning.scheduler import buildSchedule
 from neareast_api.modules.plans.dto import PlanInput, PlanReplacement, TravelConditions
 from neareast_api.modules.plans.service import planResponse, savePlan, validateConditions
+
+logger = logging.getLogger(__name__)
 
 
 def createProposal(session, user, payload, basePlan=None):
@@ -73,6 +79,53 @@ def validateTrip(conditions):
     return []
 
 
+def repairSpots(intent, candidateMap, dayCount, maxStops):
+    """Mends the slips a model makes in an otherwise usable plan, instead of refusing the plan.
+
+    A place listed twice is kept once, a place that is not a candidate or carries an excluded
+    keyword is dropped, a day past the end of the trip becomes the last day, and a day with too
+    many stops gives up the ones the traveller did not ask for.
+    """
+    required = set(intent.conditions.requiredPlaceIds)
+    excluded = set(intent.conditions.excludedTagIds)
+    spots, seen = [], set()
+    for spot in intent.spots:
+        candidate = candidateMap.get(spot.placeId)
+        if candidate is None or spot.placeId in seen or set(candidate["tagIds"]) & excluded:
+            continue
+        seen.add(spot.placeId)
+        spot.dayIndex = min(spot.dayIndex, dayCount - 1)
+        spots.append(spot)
+    for dayIndex in range(dayCount):
+        ofDay = [spot for spot in spots if spot.dayIndex == dayIndex]
+        if len(ofDay) <= maxStops:
+            continue
+        # Asked-for places are the last to go; among the rest the later ones go first.
+        byPriority = sorted(reversed(ofDay), key=lambda spot: spot.placeId in required)
+        dropped = {spot.placeId for spot in byPriority[: len(ofDay) - maxStops]}
+        spots = [spot for spot in spots if spot.placeId not in dropped]
+    # A place the traveller insisted on is put back if the model left it out.
+    for placeId in intent.conditions.requiredPlaceIds:
+        if placeId in seen or placeId not in candidateMap:
+            continue
+        perDay = Counter(spot.dayIndex for spot in spots)
+        spots.append(
+            SpotIntent(
+                placeId=placeId,
+                dayIndex=min(range(dayCount), key=lambda dayIndex: perDay[dayIndex]),
+                stayMinutes=40,
+                lightBand="any",
+                reason="꼭 가고 싶다고 한 곳",
+            )
+        )
+        seen.add(placeId)
+    intent.spots = spots
+
+
+# Words that make a place a must rather than a wish.
+INSISTING = re.compile(r"꼭|반드시|무조건|필수|빼지\s*말|빼면\s*안")
+
+
 def validateIntent(intent, candidates, original, isRevision, maxStops):
     candidateMap = {candidate["placeId"]: candidate for candidate in candidates}
     if not isRevision:
@@ -91,6 +144,7 @@ def validateIntent(intent, candidates, original, isRevision, maxStops):
     ).days + 1
     if dayCount > 7:
         raise AiFailure("trip_exceeds_seven_calendar_days")
+    repairSpots(intent, candidateMap, dayCount, maxStops)
     identifiers = [spot.placeId for spot in intent.spots]
     if not identifiers or len(identifiers) != len(set(identifiers)):
         raise AiFailure("invalid_or_duplicate_spots")
@@ -164,7 +218,15 @@ def generateProposal(session, job, client, settings, routeProvider=None):
     )
     if not candidates:
         raise AiFailure("no_eligible_places")
+    isRevision = bool(job.input.get("basePlanId"))
+    instructionText = job.input.get("instruction", "")
+    wished = list(job.input.get("wishedPlaceIds") or [])
+    if isRevision and not INSISTING.search(instructionText):
+        # A plan made before wishes existed lists every collected place as required. When it is
+        # revised without insisting on any of them, they are wishes again.
+        wished = list(dict.fromkeys(wished + list(original.get("requiredPlaceIds") or [])))
     context = {
+        "wishedPlaceIds": wished,
         "conditions": original,
         "instruction": job.input.get("instruction", ""),
         "isRevision": bool(job.input.get("basePlanId")),
@@ -190,6 +252,8 @@ def generateProposal(session, job, client, settings, routeProvider=None):
         "후보 placeId, tagId만 사용한다. 키워드는 이번 조건 우선, 없으면 defaultKeywordIds. 저장한 장소는 우선 후보이며 requiredPlaceIds만 강제 방문한다. "
         "날짜는 Asia/Seoul. startsAt/endsAt/transportMode를 알 수 없으면 null로 남긴다. transportMode는 사용자가 말한 이동 방법이다: 자차·렌터카·택시는 car, 버스·기차는 public_transit, 걸어서·도보는 walk. 출발·도착 ID가 미정이면 null로 유지해 서버가 역 후보를 제시하게 한다. "
         "isRevision=true면 자연어 요청에 맞게 기존 조건/키워드/필수 장소를 수정해 새로운 전체 조건을 반환한다. 그 외에는 명시 조건을 바꾸지 않는다. "
+        "wishedPlaceIds는 사용자가 담아 둔 곳으로, 가고 싶은 곳이지 전부 가야 하는 곳이 아니다. 서로 가까운 곳끼리 묶어 기간과 이동 방법으로 현실적으로 돌 수 있는 만큼만 넣고, 멀리 떨어졌거나 시간이 안 되는 곳은 뺀다. 무엇을 왜 뺐는지 explanation에 적는다. "
+        "requiredPlaceIds에는 사용자가 '꼭', '반드시', '빼지 말고'처럼 못 박은 곳만 둔다. '알아서', '유동적으로', '상황에 따라', '빼도 된다', '적당히' 같은 말이 있으면 더 과감히 줄인다. "
         "주어진 기간 내 dayIndex 0부터 배정하며 중복 장소 금지. 하루 maxStopsPerDay 이하, 체류는 15~180분. 짧은 일정은 1~2곳만 선택한다. "
         "일반 풍경 키워드에 일출을 강요하지 말고 요청 시간 범위에 맞는 빛을 선택한다. 밤/일출이 명시되면 해당 빛 시간대가 핵심이다. "
         "다일 일정은 매일 같은 시작·종료 지점을 사용하는 당일 출사의 반복으로 제안한다. 중간 날짜 기본 활동 시간은 09~18시다. 숙박은 예약/검증하지 않는다. "
@@ -216,6 +280,10 @@ def generateProposal(session, job, client, settings, routeProvider=None):
             continue
         if validation:
             return {**validation, "feasible": False}
+        if isRevision and wished and not INSISTING.search(instructionText):
+            intent.conditions.requiredPlaceIds = []
+            for candidate in candidates:
+                candidate["required"] = False
         validateConditions(session, user, intent.conditions)
         endpoints = chooseEndpoints(intent, candidates)
         candidateMap = {candidate["placeId"]: candidate for candidate in candidates}
@@ -238,6 +306,21 @@ def generateProposal(session, job, client, settings, routeProvider=None):
         adjustments.append(
             "시간이 빠듯해 머무는 시간을 줄였어요. 여유를 원하면 장소를 빼거나 시간을 늘려 주세요."
         )
+    scheduledNow = {stop["placeId"] for day in result["days"] for stop in day.get("stops", [])}
+    leftOut = [
+        candidateMap[placeId]["name"]
+        for placeId in dict.fromkeys(wished)
+        if placeId in candidateMap and placeId not in scheduledNow
+    ]
+    if leftOut and result["feasible"]:
+        adjustments.append(
+            f"담아 둔 곳 중 {', '.join(leftOut)}은(는) 거리나 시간이 맞지 않아 이번 일정에서 뺐어요. "
+            f'꼭 가고 싶으면 "{leftOut[0]}은 꼭 넣어줘"처럼 말해 주세요.'
+        )
+    if any(leg.get("estimated") for day in result["days"] for leg in day.get("legs", [])):
+        adjustments.append(
+            "경로 조회를 쓸 수 없어 이동 거리와 시간을 직선거리로 어림했어요. 실제와 다를 수 있어요."
+        )
     requiredIds = set(intent.conditions.requiredPlaceIds)
     scheduledIds = {stop["placeId"] for day in result["days"] for stop in day.get("stops", [])}
     if not requiredIds.issubset(scheduledIds):
@@ -250,13 +333,16 @@ def generateProposal(session, job, client, settings, routeProvider=None):
                 (photo["id"] for photo in gallery if photo["relationToStop"] == "same_subject"),
                 None,
             )
+    suggestRestaurants(session, result, candidateMap)
     result.update(
         {
             "title": intent.title,
             "conditions": intent.conditions.model_dump(mode="json"),
-            "explanation": intent.explanation,
+            # What was given up is said in the words the traveller reads first.
+            "explanation": " ".join([intent.explanation, *adjustments]).strip(),
             "assumptions": adjustments + list(intent.assumptions),
             "adjustments": adjustments,
+            "leftOutPlaces": leftOut,
             "endpointRecommendations": endpoints,
             "requiresConfirmation": True,
             "verificationStatus": "partial" if result["feasible"] else "unverified",
@@ -269,6 +355,32 @@ def generateProposal(session, job, client, settings, routeProvider=None):
         }
     )
     return jsonable_encoder(result)
+
+
+def suggestRestaurants(session, result, candidateMap):
+    """Offers restaurants a short walk from where each meal break finds the traveller.
+
+    The hour stays free either way: nothing here may fail a plan that is otherwise ready.
+    """
+    try:
+        restaurants = restaurantPlaces(session)
+    except Exception:
+        logger.exception("Restaurants could not be read for meal breaks")
+        return
+    scheduledIds = {stop["placeId"] for day in result["days"] for stop in day.get("stops", [])}
+    for day in result["days"]:
+        for pause in day.get("breaks") or []:
+            origin = candidateMap.get(pause.get("afterPlaceId"))
+            if origin is None:
+                continue
+            suggestions = restaurantsNear(restaurants, origin, scheduledIds)
+            if not suggestions:
+                continue
+            pause["suggestions"] = suggestions
+            names = ", ".join(
+                f"{item['name']}(직선 {item['straightMeters']}m)" for item in suggestions
+            )
+            pause["note"] = f"식사 시간으로 비워 두었어요. 가까운 식당: {names}."
 
 
 def confirmProposal(session, user, jobId, payload):

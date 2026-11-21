@@ -40,6 +40,9 @@ class Settings(BaseModel):
     tmapApiKey: SecretStr = SecretStr("")
     tmapTransitApiKey: SecretStr = SecretStr("")
     maxRouteCalls: int = Field(default=30, ge=1, le=100)
+    # When the route provider refuses (quota used up, key rejected), plan with a labelled estimate
+    # from straight-line distance instead of failing. Off: distances and times come from TMAP only.
+    routeEstimateFallback: bool = False
 
     @classmethod
     def fromEnv(cls):

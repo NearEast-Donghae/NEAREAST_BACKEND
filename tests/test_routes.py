@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 from conftest import register
+from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -19,11 +20,13 @@ from neareast_api.modules.planning import routes as routesModule
 from neareast_api.modules.planning.dto import SpotIntent
 from neareast_api.modules.planning.lighting import KST
 from neareast_api.modules.planning.preview import bestOrder, previewRoute, warmWalkingRoutes
+from neareast_api.modules.planning.repository import restaurantsNear
 from neareast_api.modules.planning.routes import TmapRoutes, parseRoad
 from neareast_api.modules.planning.scheduler import (
     candidateOrders,
     routeForLeg,
     scheduleDay,
+    trimToFit,
     walkingLimitSeconds,
 )
 
@@ -735,3 +738,79 @@ def testPreviewLooksUpEachLegAtTheTimeTheTravellerGetsThere(session):
     # A straight-line leg has no travel time to add, so the next leg keeps the last known moment.
     assert fallback["legs"][0]["durationSeconds"] is None
     assert broken.departures[-1][2] == start
+
+
+def testQuotaRefusalBecomesALabelledEstimateOnlyWhenAskedFor(app):
+    harbor, lighthouse = plannedStop(HARBOR), plannedStop(LIGHTHOUSE)
+    departure = tomorrowAt(10)
+    with app.state.sessionFactory() as session:
+        strict = TmapRoutes(
+            session, app.state.settings.model_copy(update={"tmapApiKey": SecretStr("")})
+        )
+        with pytest.raises(AiFailure) as refused:
+            strict.findRoute(harbor, lighthouse, departure, "car")
+        assert refused.value.code == "tmap_key_missing"
+        lenient = TmapRoutes(
+            session,
+            app.state.settings.model_copy(
+                update={"tmapApiKey": SecretStr(""), "routeEstimateFallback": True}
+            ),
+        )
+        drive = lenient.findRoute(harbor, lighthouse, departure, "car")
+        walk = lenient.findRoute(harbor, lighthouse, departure, "walk")
+        assert drive["estimated"] and drive["provider"] == "estimate" and drive["geometry"] is None
+        assert "어림" in drive["notice"]
+        # The same guessed distance, walked far more slowly than driven.
+        assert drive["distanceMeters"] == walk["distanceMeters"] > 0
+        assert walk["durationSeconds"] > 5 * drive["durationSeconds"] > 0
+        assert walk["walkingSeconds"] == walk["durationSeconds"] and drive["walkingSeconds"] == 0
+        # A guess is never kept as if it were a route.
+        assert lenient.cachedRoute(harbor, lighthouse, departure, "car") is None
+
+
+def testCollectedPlacesAreFittedToTheDayAndTheRestSetAside():
+    harbor = plannedStop(HARBOR)
+    alley, lighthouse, valley = plannedSpot(ALLEY), plannedSpot(LIGHTHOUSE), plannedSpot(VALLEY)
+    # On foot the valley is hours inland: it is set aside before any route is asked for.
+    kept, setAside = trimToFit(
+        [alley, valley, lighthouse], harbor, harbor, tomorrowAt(10), tomorrowAt(17), "walk", 3600
+    )
+    assert [candidate["placeId"] for _spot, candidate in kept] == ["alley", "lighthouse"]
+    assert [candidate["placeId"] for _spot, candidate in setAside] == ["valley"]
+    # By car everything fits a full day...
+    kept, setAside = trimToFit(
+        [alley, valley, lighthouse], harbor, harbor, tomorrowAt(10), tomorrowAt(17), "car", 2400
+    )
+    assert len(kept) == 3 and setAside == []
+    # ...but not two hours: the stop that costs the day the most goes, the others stay.
+    kept, setAside = trimToFit(
+        [alley, valley, lighthouse], harbor, harbor, tomorrowAt(10), tomorrowAt(12), "car", 2400
+    )
+    assert [candidate["placeId"] for _spot, candidate in setAside][0] == "valley"
+    assert len(kept) >= 1
+    # A place the traveller insisted on is never the one given up.
+    valley[1]["required"] = True
+    kept, setAside = trimToFit(
+        [alley, valley, lighthouse], harbor, harbor, tomorrowAt(10), tomorrowAt(12), "car", 2400
+    )
+    assert "valley" in [candidate["placeId"] for _spot, candidate in kept]
+    assert "valley" not in [candidate["placeId"] for _spot, candidate in setAside]
+    # With nothing collected there is nothing to trim.
+    assert trimToFit([], harbor, harbor, tomorrowAt(10), tomorrowAt(12), "car", 2400) == ([], [])
+
+
+def testRestaurantsAreOfferedOnlyWhenAShortWalkAway():
+    restaurants = [
+        {"placeId": "noodles", "name": "오뚜기칼국수", "latitude": 37.5497, "longitude": 129.1102},
+        {"placeId": "tofu", "name": "초당쫄면순두부", "latitude": 37.5463, "longitude": 129.1071},
+        {"placeId": "far", "name": "보리밭", "latitude": 37.4632, "longitude": 129.0206},
+    ]
+    harbor = {"latitude": 37.5503, "longitude": 129.1125}
+    near = restaurantsNear(restaurants, harbor)
+    assert [item["name"] for item in near] == ["오뚜기칼국수", "초당쫄면순두부"]
+    assert 150 < near[0]["straightMeters"] < 300 and near[0]["straightMeters"] % 10 == 0
+    # A restaurant that is already a stop of the plan is not offered again.
+    assert [item["placeId"] for item in restaurantsNear(restaurants, harbor, {"noodles"})] == [
+        "tofu"
+    ]
+    assert restaurantsNear(restaurants, {"latitude": 37.40, "longitude": 129.20}) == []
