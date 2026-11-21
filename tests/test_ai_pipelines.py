@@ -199,7 +199,10 @@ def testCollectedPlacesTooFarAreLeftOutAndSaidSoWithARestaurantForLunch(client, 
     llm = FixedClient(
         ItineraryIntent(
             title="걸어서 하루",
-            conditions=conditions,
+            # The model starts the day at the far valley it was asked to visit: nobody said to.
+            conditions=conditions.model_copy(
+                update={"startPlaceId": "far_valley", "endPlaceId": "beach"}
+            ),
             spots=[
                 SpotIntent(
                     placeId=placeId, dayIndex=0, stayMinutes=120, lightBand="any", reason="담은 곳"
@@ -217,8 +220,14 @@ def testCollectedPlacesTooFarAreLeftOutAndSaidSoWithARestaurantForLunch(client, 
     assert result["feasible"]
     assert [stop["placeId"] for stop in result["days"][0]["stops"]] == ["beach"]
     assert result["leftOutPlaces"] == ["먼 계곡"]
-    assert "먼 계곡" in result["explanation"] and "꼭 넣어줘" in result["explanation"]
+    # More hours would not bring it back; another way to travel would, and that is what is said.
+    assert "먼 계곡" in result["explanation"] and "걸어서 가기에는 멀어" in result["explanation"]
+    assert "대중교통으로 다시 짜줘" in result["explanation"]
+    assert result["days"][0]["leftOut"][0]["reason"] == "too_far_to_walk"
     assert llm.contexts[0]["wishedPlaceIds"] == ["beach", "far_valley"]
+    # The trip starts and ends at the station, not at a sight the model picked for it.
+    assert result["conditions"]["startPlaceId"] == "station_mukho"
+    assert result["conditions"]["endPlaceId"] == "station_mukho"
     # Lunch is left free, with the restaurant a short walk away offered by name.
     lunch = result["days"][0]["breaks"][0]
     assert [item["name"] for item in lunch["suggestions"]] == ["바닷가칼국수"]

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select
 
 from neareast_api.core.llm import AiFailure, strictSchema
+from neareast_api.db.ai_entities import AiJob
 from neareast_api.db.base import utcNow
 from neareast_api.db.entities import Photo, TravelPlan
 from neareast_api.modules.agent.gazetteer import parseRadius, parseScope
@@ -782,11 +783,16 @@ def proposePlanTool(context, arguments):
         requiredPlaceIds=required,
         **endpoints,
     )
+    return queueProposal(context, conditions, wished, required, arguments.request)
+
+
+def queueProposal(context, conditions, wished, required, request):
+    """Hands a plan request to the planner and shows the card that follows its progress."""
     context.proposals += 1
     payload = ProposalRequest(
         clientRequestId=f"agent-{context.turnId}-{context.proposals}"[:64],
         conditions=conditions,
-        instruction=arguments.request[:4000],
+        instruction=request[:4000],
         conversationId=context.conversation.id,
         wishedPlaceIds=[placeId for placeId in wished if placeId not in required],
     )
@@ -818,10 +824,54 @@ def latestPlan(context):
     )
 
 
+# How the user says they will get around, for a plan asked for again in other words.
+TRANSPORT_WORDS = (
+    ("public_transit", r"대중교통|버스|기차|열차|KTX"),
+    ("car", r"자차|자동차|차로|차\s*타|차를|차량|렌터카|렌트|운전|드라이브|택시"),
+    ("walk", r"걸어|걷|도보|뚜벅"),
+)
+
+
+def planAgain(context, request):
+    """A new plan with the dates of the last one asked for, when there is no saved plan to revise.
+
+    "먼 곳은 빼줘" or "대중교통으로 다시 짜줘" after a proposal that was not confirmed, or that
+    could not be made, means: the same trip, planned again. The dates and hours are the ones
+    the user already gave; the way to travel changes only if they name another.
+    """
+    last = context.session.get(AiJob, context.state.get("proposalJobId") or "")
+    previous = (last.input.get("conditions") or {}) if last and last.kind == "travel_plan" else {}
+    if not (previous.get("startsAt") and previous.get("endsAt") and previous.get("transportMode")):
+        return {
+            "error": "no_plan_to_revise",
+            "note": "저장된 일정도, 앞서 요청한 일정도 없다. 날짜·시간·이동 방법을 물은 뒤 propose_plan을 호출한다.",
+        }
+    startsAt, endsAt = localTime(previous["startsAt"]), localTime(previous["endsAt"])
+    if endsAt <= utcNow():
+        return {"error": "trip_already_ended", "now": utcNow().astimezone(KST).isoformat()}
+    mode = next(
+        (name for name, pattern in TRANSPORT_WORDS if re.search(pattern, request)),
+        previous["transportMode"],
+    )
+    wished = [place.id for place in tripPlaces(context) if place.located]
+    conditions = TravelConditions(
+        startsAt=startsAt,
+        endsAt=endsAt,
+        transportMode=mode,
+        walkingLevel=previous.get("walkingLevel"),
+        selectedPhotoIds=list(context.trip),
+        requiredPlaceIds=[],
+        startPlaceId=previous.get("startPlaceId"),
+        endPlaceId=previous.get("endPlaceId"),
+    )
+    return queueProposal(context, conditions, wished, [], request)
+
+
 def revisePlanTool(context, arguments):
     plan = latestPlan(context)
     if plan is None:
-        return {"error": "no_confirmed_plan"}
+        # Nothing is saved yet: the request is about the plan still being worked out.
+        return planAgain(context, arguments.request)
     context.proposals += 1
     payload = RevisionRequest(
         clientRequestId=f"agent-{context.turnId}-{context.proposals}"[:64],
@@ -893,7 +943,8 @@ TOOLS = {
     "revise_plan": (
         RevisePlanArguments,
         revisePlanTool,
-        "확정해 저장한 일정을 고친다. state.plan이 있을 때만 쓴다. request에 바꿀 내용을 적는다.",
+        "일정을 고친다. 확정해 저장한 일정(state.plan)이 있으면 그 수정안을 만들고, 없으면 앞서 요청한 날짜·시간으로 "
+        "일정을 다시 짠다('먼 곳은 빼줘', '대중교통으로 다시 짜줘', '더 여유 있게'). request에 사용자의 말을 그대로 적는다.",
     ),
 }
 
