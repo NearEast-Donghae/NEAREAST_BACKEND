@@ -15,7 +15,7 @@ from neareast_api.modules.planning.dto import ItineraryIntent, SpotIntent, candi
 from neareast_api.modules.planning.lighting import KST, lightWindows
 from neareast_api.modules.planning.routes import parseRoad, parseTransit
 from neareast_api.modules.planning.scheduler import scheduleDay
-from neareast_api.modules.planning.service import generateProposal
+from neareast_api.modules.planning.service import generateProposal, validateIntent
 from neareast_api.modules.plans.dto import TravelConditions
 
 
@@ -167,6 +167,47 @@ def testPlanConfirmationRevisionAndOwnership(client, app):
     assert changed.status_code == 201, changed.text
     assert changed.json()["revision"] == 2
     assert changed.json()["aiProposal"]["confirmedRevision"] == 2
+
+
+def testModelSlipsInAPlanAreMendedInsteadOfRefused():
+    def spot(placeId, dayIndex=0):
+        return SpotIntent(
+            placeId=placeId, dayIndex=dayIndex, stayMinutes=30, lightBand="any", reason="r"
+        )
+
+    candidates = [
+        {"placeId": placeId, "tagIds": ["night"] if placeId == "bar" else ["sea"]}
+        for placeId in ("beach", "pier", "cliff", "market", "bar")
+    ]
+    conditions = futureConditions().model_copy(update={"excludedTagIds": ["night"]})
+    intent = ItineraryIntent(
+        title="t",
+        conditions=conditions,
+        # Twice the same place, a place that does not exist, an excluded one, a day past the end,
+        # and one stop too many for the day.
+        spots=[
+            spot("pier"),
+            spot("beach"),
+            spot("pier"),
+            spot("ghost"),
+            spot("bar"),
+            spot("cliff", dayIndex=3),
+            spot("market"),
+        ],
+        explanation="e",
+        assumptions=[],
+    )
+    assert validateIntent(intent, candidates, {}, False, 3) is None
+    # The asked-for beach stays; the last unasked stop of the overfull day is the one given up.
+    assert [(item.placeId, item.dayIndex) for item in intent.spots] == [
+        ("pier", 0),
+        ("beach", 0),
+        ("cliff", 0),
+    ]
+    intent.spots = [spot("ghost")]
+    with pytest.raises(AiFailure) as nothingLeft:
+        validateIntent(intent, candidates, {}, False, 3)
+    assert nothingLeft.value.code == "invalid_or_duplicate_spots"
 
 
 def testInfeasiblePlanCannotBeConfirmed(client, app):

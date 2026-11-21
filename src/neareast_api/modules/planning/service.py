@@ -73,6 +73,34 @@ def validateTrip(conditions):
     return []
 
 
+def repairSpots(intent, candidateMap, dayCount, maxStops):
+    """Mends the slips a model makes in an otherwise usable plan, instead of refusing the plan.
+
+    A place listed twice is kept once, a place that is not a candidate or carries an excluded
+    keyword is dropped, a day past the end of the trip becomes the last day, and a day with too
+    many stops gives up the ones the traveller did not ask for.
+    """
+    required = set(intent.conditions.requiredPlaceIds)
+    excluded = set(intent.conditions.excludedTagIds)
+    spots, seen = [], set()
+    for spot in intent.spots:
+        candidate = candidateMap.get(spot.placeId)
+        if candidate is None or spot.placeId in seen or set(candidate["tagIds"]) & excluded:
+            continue
+        seen.add(spot.placeId)
+        spot.dayIndex = min(spot.dayIndex, dayCount - 1)
+        spots.append(spot)
+    for dayIndex in range(dayCount):
+        ofDay = [spot for spot in spots if spot.dayIndex == dayIndex]
+        if len(ofDay) <= maxStops:
+            continue
+        # Asked-for places are the last to go; among the rest the later ones go first.
+        byPriority = sorted(reversed(ofDay), key=lambda spot: spot.placeId in required)
+        dropped = {spot.placeId for spot in byPriority[: len(ofDay) - maxStops]}
+        spots = [spot for spot in spots if spot.placeId not in dropped]
+    intent.spots = spots
+
+
 def validateIntent(intent, candidates, original, isRevision, maxStops):
     candidateMap = {candidate["placeId"]: candidate for candidate in candidates}
     if not isRevision:
@@ -91,6 +119,7 @@ def validateIntent(intent, candidates, original, isRevision, maxStops):
     ).days + 1
     if dayCount > 7:
         raise AiFailure("trip_exceeds_seven_calendar_days")
+    repairSpots(intent, candidateMap, dayCount, maxStops)
     identifiers = [spot.placeId for spot in intent.spots]
     if not identifiers or len(identifiers) != len(set(identifiers)):
         raise AiFailure("invalid_or_duplicate_spots")
