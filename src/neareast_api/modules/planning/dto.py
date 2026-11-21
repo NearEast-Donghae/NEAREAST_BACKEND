@@ -12,6 +12,9 @@ class ProposalRequest(InputDto):
     instruction: str = Field(default="", max_length=4000)
     includeSavedPlaces: bool = True
     maxStopsPerDay: int = Field(default=4, ge=1, le=5)
+    # Places the traveller collected: wishes the plan fits in where it realistically can.
+    # conditions.requiredPlaceIds is only for places they insisted on.
+    wishedPlaceIds: list[str] = Field(default_factory=list, max_length=60)
     # Set when Neary requests the plan, so the confirmed plan stays attached to the chat.
     conversationId: str | None = Field(default=None, max_length=64)
 

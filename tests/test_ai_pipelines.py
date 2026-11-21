@@ -169,6 +169,62 @@ def testPlanConfirmationRevisionAndOwnership(client, app):
     assert changed.json()["aiProposal"]["confirmedRevision"] == 2
 
 
+def testCollectedPlacesTooFarAreLeftOutAndSaidSoWithARestaurantForLunch(client, app):
+    credentials = register(client)
+    addPlanningCatalog(app)
+    with app.state.sessionFactory() as session, session.begin():
+        beach = session.get(Place, "beach")
+        session.add(
+            Place(id="far_valley", name="먼 계곡", kind="poi", latitude=37.46, longitude=129.02)
+        )
+        session.add(
+            Place(
+                id="planner_noodles",
+                name="바닷가칼국수",
+                kind="poi",
+                latitude=beach.latitude + 0.002,
+                longitude=beach.longitude,
+            )
+        )
+    conditions = futureConditions().model_copy(
+        update={"transportMode": "walk", "requiredPlaceIds": []}
+    )
+    request = {
+        "clientRequestId": "wishes",
+        "conditions": conditions.model_dump(mode="json"),
+        # Both were collected; neither was insisted on.
+        "wishedPlaceIds": ["beach", "far_valley"],
+    }
+    jobId = client.post("/api/v1/plan-proposals", headers=credentials, json=request).json()["id"]
+    llm = FixedClient(
+        ItineraryIntent(
+            title="걸어서 하루",
+            conditions=conditions,
+            spots=[
+                SpotIntent(
+                    placeId=placeId, dayIndex=0, stayMinutes=120, lightBand="any", reason="담은 곳"
+                )
+                for placeId in ("beach", "far_valley")
+            ],
+            explanation="담아 둔 곳을 이었어요.",
+            assumptions=[],
+        )
+    )
+    with app.state.sessionFactory() as session, session.begin():
+        job = session.get(AiJob, jobId)
+        result = generateProposal(session, job, llm, app.state.settings, FixedRoutes(600, 600))
+    # The plan is made with what can be walked to, instead of refusing all of it.
+    assert result["feasible"]
+    assert [stop["placeId"] for stop in result["days"][0]["stops"]] == ["beach"]
+    assert result["leftOutPlaces"] == ["먼 계곡"]
+    assert "먼 계곡" in result["explanation"] and "꼭 넣어줘" in result["explanation"]
+    assert llm.contexts[0]["wishedPlaceIds"] == ["beach", "far_valley"]
+    # Lunch is left free, with the restaurant a short walk away offered by name.
+    lunch = result["days"][0]["breaks"][0]
+    assert [item["name"] for item in lunch["suggestions"]] == ["바닷가칼국수"]
+    assert "바닷가칼국수" in lunch["note"] and "직선" in lunch["note"]
+
+
 def testModelSlipsInAPlanAreMendedInsteadOfRefused():
     def spot(placeId, dayIndex=0):
         return SpotIntent(
@@ -204,6 +260,12 @@ def testModelSlipsInAPlanAreMendedInsteadOfRefused():
         ("beach", 0),
         ("cliff", 0),
     ]
+    # A place the traveller insisted on is put back when the model leaves it out.
+    intent.spots = [spot("pier")]
+    assert validateIntent(intent, candidates, {}, False, 3) is None
+    assert [item.placeId for item in intent.spots] == ["pier", "beach"]
+    # With nothing usable left there is no plan to mend.
+    intent.conditions = intent.conditions.model_copy(update={"requiredPlaceIds": []})
     intent.spots = [spot("ghost")]
     with pytest.raises(AiFailure) as nothingLeft:
         validateIntent(intent, candidates, {}, False, 3)

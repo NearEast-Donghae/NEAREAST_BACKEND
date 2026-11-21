@@ -4,6 +4,7 @@ from itertools import permutations
 from neareast_api.core.llm import AiFailure
 from neareast_api.modules.planning.lighting import KST, lightWindows
 from neareast_api.modules.planning.repository import distanceMeters
+from neareast_api.modules.planning.routes import DETOUR_FACTOR, ESTIMATE_SPEEDS
 
 
 def proxyDistance(order, origin, destination):
@@ -318,6 +319,65 @@ def scheduleDay(spots, origin, destination, startsAt, endsAt, transportMode, wal
     }
 
 
+# Trimming a day works on guesses, before any route is asked for: each hop by straight line, each
+# stay at three quarters of what was asked (a full day may still shorten its stays a little).
+TRIM_STAY_SHARE = 0.75
+TRIM_LEG_BUFFER_SECONDS = 600
+# After a day still fails with real routes, this many more stops may be given up, one at a time.
+TRIM_RETRIES = 2
+
+
+def trimCost(spots, origin, destination, transportMode):
+    """Guessed seconds for a day: nearest stop first from the origin, then back to the end."""
+    remaining, here, seconds = list(spots), origin, 0.0
+    speed = ESTIMATE_SPEEDS[transportMode]
+    while remaining:
+        nearest = min(remaining, key=lambda spot: distanceMeters(here, spot[1]))
+        remaining.remove(nearest)
+        seconds += distanceMeters(here, nearest[1]) * DETOUR_FACTOR / speed
+        seconds += TRIM_LEG_BUFFER_SECONDS + nearest[0].stayMinutes * 60 * TRIM_STAY_SHARE
+        here = nearest[1]
+    return seconds + distanceMeters(here, destination) * DETOUR_FACTOR / speed
+
+
+def dearestOptional(spots, origin, destination, transportMode):
+    """The stop nobody insisted on whose removal saves the most of the day, or None."""
+    optional = [spot for spot in spots if not spot[1].get("required")]
+    if not optional:
+        return None
+    return min(
+        optional,
+        key=lambda spot: trimCost(
+            [other for other in spots if other is not spot], origin, destination, transportMode
+        ),
+    )
+
+
+def trimToFit(spots, origin, destination, startsAt, endsAt, transportMode, walkingLimit):
+    """The stops a day can realistically hold, and the ones set aside.
+
+    The traveller collected these places as wishes. Stops they did not insist on are given up,
+    costliest first, until the day fits; on foot, a stop too far to walk to goes first.
+    """
+    kept, setAside = list(spots), []
+    if transportMode == "walk":
+        reach = walkingLimit * BRISK_METERS_PER_SECOND
+        for spot in list(kept):
+            others = [origin, destination] + [other[1] for other in kept if other is not spot]
+            tooFar = min(distanceMeters(spot[1], other) for other in others) > reach
+            if tooFar and not spot[1].get("required"):
+                kept.remove(spot)
+                setAside.append(spot)
+    available = (endsAt - startsAt).total_seconds()
+    while trimCost(kept, origin, destination, transportMode) > available:
+        dearest = dearestOptional(kept, origin, destination, transportMode)
+        if dearest is None:
+            break
+        kept.remove(dearest)
+        setAside.append(dearest)
+    return kept, setAside
+
+
 def buildSchedule(intent, candidateMap, routes):
     conditions = intent.conditions
     startsAt, endsAt = conditions.startsAt.astimezone(KST), conditions.endsAt.astimezone(KST)
@@ -345,17 +405,47 @@ def buildSchedule(intent, candidateMap, routes):
                 }
             )
             continue
-        result = scheduleDay(
-            selected,
-            origin,
-            destination,
-            dayStart,
-            dayEnd,
-            conditions.transportMode,
-            conditions.walkingLevel,
-            routes,
+        walkingLimit = walkingLimitSeconds(conditions.transportMode, conditions.walkingLevel)
+        selected, setAside = trimToFit(
+            selected, origin, destination, dayStart, dayEnd, conditions.transportMode, walkingLimit
         )
-        days.append({"dayIndex": dayIndex, "date": travelDate.isoformat(), **result})
+        result = {
+            "feasible": True,
+            "stops": [],
+            "legs": [],
+            "travelSeconds": 0,
+            "walkingSeconds": 0,
+        }
+        for _retry in range(TRIM_RETRIES + 1):
+            if not selected:
+                break
+            result = scheduleDay(
+                selected,
+                origin,
+                destination,
+                dayStart,
+                dayEnd,
+                conditions.transportMode,
+                conditions.walkingLevel,
+                routes,
+            )
+            dearest = dearestOptional(selected, origin, destination, conditions.transportMode)
+            if result["feasible"] or dearest is None:
+                break
+            # Real routes were slower than the guess: one more wish is given up and the day retried.
+            selected.remove(dearest)
+            setAside.append(dearest)
+        days.append(
+            {
+                "dayIndex": dayIndex,
+                "date": travelDate.isoformat(),
+                **result,
+                "leftOut": [
+                    {"placeId": candidate["placeId"], "name": candidate["name"]}
+                    for _spot, candidate in setAside
+                ],
+            }
+        )
     return {
         "feasible": all(day["feasible"] for day in days),
         "days": days,

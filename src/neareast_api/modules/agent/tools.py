@@ -106,6 +106,8 @@ class ProposePlanArguments(Arguments):
     endPlace: str | None
     walkingLevel: Literal["low", "medium", "high"] | None
     request: str
+    # Places the user insisted on ("꼭", "반드시", "빼지 말고"). Everything else collected is a wish.
+    mustPlaces: list[str] = []
 
 
 class RevisePlanArguments(Arguments):
@@ -702,6 +704,10 @@ def statedDateProblem(said, startsAt):
     return None
 
 
+# Words that make a place a must rather than a wish. The same rule as in plan generation.
+INSISTING = re.compile(r"꼭|반드시|무조건|필수|빼지\s*말|빼면\s*안")
+
+
 def proposePlanTool(context, arguments):
     said = " ".join(context.userTexts or [context.message])
     questions = {
@@ -758,7 +764,15 @@ def proposePlanTool(context, arguments):
         if not place.located:
             return {"error": "places_have_no_coordinates", "places": [place.name]}
         endpoints[fieldName] = place.id
-    required = [place.id for place in tripPlaces(context) if place.located]
+    # Collected places are wishes: the plan fits in what it realistically can and says what it
+    # left out. Only places the user insisted on, in their own words, must be in it.
+    wished = [place.id for place in tripPlaces(context) if place.located]
+    required = []
+    if INSISTING.search(said):
+        for name in arguments.mustPlaces:
+            place, problem = resolvePlace(context, name)
+            if place is not None and not problem and place.located and place.id not in required:
+                required.append(place.id)
     conditions = TravelConditions(
         startsAt=startsAt,
         endsAt=endsAt,
@@ -774,6 +788,7 @@ def proposePlanTool(context, arguments):
         conditions=conditions,
         instruction=arguments.request[:4000],
         conversationId=context.conversation.id,
+        wishedPlaceIds=[placeId for placeId in wished if placeId not in required],
     )
     try:
         job = createProposal(context.session, context.user, payload)
@@ -785,7 +800,9 @@ def proposePlanTool(context, arguments):
         "jobId": job.id,
         "status": job.status,
         "requiredPlaces": [context.index.places[placeId].name for placeId in required],
-        "note": "일정은 백그라운드에서 만들어지며 완성되면 화면에 표시된다. 결과를 지어내지 않는다.",
+        "wishedPlaces": [context.index.places[placeId].name for placeId in wished],
+        "note": "일정은 백그라운드에서 만들어지며 완성되면 화면에 표시된다. 결과를 지어내지 않는다. "
+        "담아 둔 곳은 거리와 시간이 맞는 만큼만 들어가고, 빠진 곳은 일정과 함께 안내된다.",
     }
 
 
@@ -870,7 +887,8 @@ TOOLS = {
         proposePlanTool,
         "담은 장소를 포함한 출사 일정을 만든다. startsAt/endsAt은 +09:00 ISO 시각. "
         "사용자가 말하지 않은 날짜·시각·이동 방법은 추측하지 말고 null로 둔다(도구가 물어볼 것을 알려 준다). "
-        "request에는 사용자의 나머지 요청을 한국어로 적는다.",
+        "request에는 사용자의 나머지 요청을 한국어로 적는다(예: '빼도 된다', '알아서', '여유 있게'도 그대로). "
+        "mustPlaces에는 사용자가 '꼭', '반드시', '빼지 말고'라고 못 박은 장소 이름만 넣고, 그런 말이 없으면 비운다.",
     ),
     "revise_plan": (
         RevisePlanArguments,

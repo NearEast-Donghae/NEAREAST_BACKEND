@@ -1,4 +1,5 @@
 import math
+import re
 
 from sqlalchemy import select
 
@@ -203,3 +204,57 @@ def galleryForPlace(session, user, candidate):
         photo["relationToStop"] = "same_subject" if photo["id"] in related else "nearby_camera"
         photo["nearbyEvidence"] = distances.get(photo["id"])
     return serialized
+
+
+# A restaurant counts as near a stop when it is a short walk away, in a straight line.
+RESTAURANT_RADIUS_METERS = 700
+RESTAURANT_SUGGESTIONS = 3
+
+
+def restaurantPlaces(session):
+    """Restaurants of the catalog that have coordinates, read once per plan."""
+    # Imported here: the agent package builds on planning, not the other way round.
+    from neareast_api.modules.agent.search import CATEGORY_RULES, categorize
+
+    foodNames = dict(CATEGORY_RULES)["food"]
+    restaurants = []
+    for place in session.scalars(select(Place).where(Place.latitude.is_not(None))):
+        if place.accessStatus in {"closed", "restricted"}:
+            continue
+        if categorize(place.name, place.description, place.kind) != "food":
+            continue
+        # A beach or village whose description merely mentions eateries is not a restaurant:
+        # the name has to say so, or the record has to come from the restaurant list.
+        if not (re.search(foodNames, place.name) or place.id.startswith("planner_")):
+            continue
+        restaurants.append(
+            {
+                "placeId": place.id,
+                "name": place.name,
+                "latitude": place.latitude,
+                "longitude": place.longitude,
+            }
+        )
+    return restaurants
+
+
+def restaurantsNear(restaurants, origin, excludedIds=()):
+    """Up to three restaurants within a short walk of a point, nearest first."""
+    near = sorted(
+        (
+            (distanceMeters(origin, restaurant), restaurant)
+            for restaurant in restaurants
+            if restaurant["placeId"] not in excludedIds
+        ),
+        key=lambda pair: pair[0],
+    )
+    return [
+        {
+            "placeId": restaurant["placeId"],
+            "name": restaurant["name"],
+            # Straight-line distance, said as such: no route was asked for.
+            "straightMeters": int(round(meters, -1)),
+        }
+        for meters, restaurant in near
+        if meters <= RESTAURANT_RADIUS_METERS
+    ][:RESTAURANT_SUGGESTIONS]
