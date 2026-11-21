@@ -238,6 +238,10 @@ def generateProposal(session, job, client, settings, routeProvider=None):
         adjustments.append(
             "시간이 빠듯해 머무는 시간을 줄였어요. 여유를 원하면 장소를 빼거나 시간을 늘려 주세요."
         )
+    if any(leg.get("estimated") for day in result["days"] for leg in day.get("legs", [])):
+        adjustments.append(
+            "경로 조회를 쓸 수 없어 이동 거리와 시간을 직선거리로 어림했어요. 실제와 다를 수 있어요."
+        )
     requiredIds = set(intent.conditions.requiredPlaceIds)
     scheduledIds = {stop["placeId"] for day in result["days"] for stop in day.get("stops", [])}
     if not requiredIds.issubset(scheduledIds):
