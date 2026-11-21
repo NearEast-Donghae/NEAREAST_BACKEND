@@ -163,6 +163,24 @@ def validateIntent(intent, candidates, original, isRevision, maxStops):
     return None
 
 
+def releaseInventedEndpoints(intent, original, candidates):
+    """A place to visit is not where the trip starts or ends unless the traveller said so.
+
+    The model sometimes starts the day at the first sight on its list. On foot that strands the
+    whole day at a far valley. Endpoints the traveller did not give go back to the server, which
+    picks the station nearest the stops; a station the model read from the request is kept.
+    """
+    candidateMap = {candidate["placeId"]: candidate for candidate in candidates}
+    visited = {spot.placeId for spot in intent.spots}
+    for fieldName in ("startPlaceId", "endPlaceId"):
+        chosen = getattr(intent.conditions, fieldName)
+        if not chosen or original.get(fieldName):
+            continue
+        candidate = candidateMap.get(chosen)
+        if candidate is None or (candidate["kind"] != "station" and chosen in visited):
+            setattr(intent.conditions, fieldName, None)
+
+
 def chooseEndpoints(intent, candidates):
     candidateMap = {candidate["placeId"]: candidate for candidate in candidates}
     stations = [
@@ -253,6 +271,7 @@ def generateProposal(session, job, client, settings, routeProvider=None):
         "날짜는 Asia/Seoul. startsAt/endsAt/transportMode를 알 수 없으면 null로 남긴다. transportMode는 사용자가 말한 이동 방법이다: 자차·렌터카·택시는 car, 버스·기차는 public_transit, 걸어서·도보는 walk. 출발·도착 ID가 미정이면 null로 유지해 서버가 역 후보를 제시하게 한다. "
         "isRevision=true면 자연어 요청에 맞게 기존 조건/키워드/필수 장소를 수정해 새로운 전체 조건을 반환한다. 그 외에는 명시 조건을 바꾸지 않는다. "
         "wishedPlaceIds는 사용자가 담아 둔 곳으로, 가고 싶은 곳이지 전부 가야 하는 곳이 아니다. 서로 가까운 곳끼리 묶어 기간과 이동 방법으로 현실적으로 돌 수 있는 만큼만 넣고, 멀리 떨어졌거나 시간이 안 되는 곳은 뺀다. 무엇을 왜 뺐는지 explanation에 적는다. "
+        "도보 여행인데 다른 곳들에서 걸어갈 수 없을 만큼 떨어진 곳은 빼고, 그 자리에 남은 곳들 가까이에서 분위기가 비슷한 후보를 넣어도 된다. "
         "requiredPlaceIds에는 사용자가 '꼭', '반드시', '빼지 말고'처럼 못 박은 곳만 둔다. '알아서', '유동적으로', '상황에 따라', '빼도 된다', '적당히' 같은 말이 있으면 더 과감히 줄인다. "
         "주어진 기간 내 dayIndex 0부터 배정하며 중복 장소 금지. 하루 maxStopsPerDay 이하, 체류는 15~180분. 짧은 일정은 1~2곳만 선택한다. "
         "일반 풍경 키워드에 일출을 강요하지 말고 요청 시간 범위에 맞는 빛을 선택한다. 밤/일출이 명시되면 해당 빛 시간대가 핵심이다. "
@@ -284,6 +303,8 @@ def generateProposal(session, job, client, settings, routeProvider=None):
             intent.conditions.requiredPlaceIds = []
             for candidate in candidates:
                 candidate["required"] = False
+        if not isRevision:
+            releaseInventedEndpoints(intent, original, candidates)
         validateConditions(session, user, intent.conditions)
         endpoints = chooseEndpoints(intent, candidates)
         candidateMap = {candidate["placeId"]: candidate for candidate in candidates}
@@ -312,10 +333,23 @@ def generateProposal(session, job, client, settings, routeProvider=None):
         for placeId in dict.fromkeys(wished)
         if placeId in candidateMap and placeId not in scheduledNow
     ]
-    if leftOut and result["feasible"]:
+    reasons = {
+        item["name"]: item.get("reason")
+        for day in result["days"]
+        for item in day.get("leftOut", [])
+    }
+    tooFar = [name for name in leftOut if reasons.get(name) == "too_far_to_walk"]
+    others = [name for name in leftOut if name not in tooFar]
+    if tooFar and result["feasible"]:
+        # More hours would not help here; another way to travel would.
         adjustments.append(
-            f"담아 둔 곳 중 {', '.join(leftOut)}은(는) 거리나 시간이 맞지 않아 이번 일정에서 뺐어요. "
-            f'꼭 가고 싶으면 "{leftOut[0]}은 꼭 넣어줘"처럼 말해 주세요.'
+            f"{', '.join(tooFar)}은(는) 걸어서 가기에는 멀어 이번 도보 일정에서 뺐어요. "
+            '"대중교통으로 다시 짜줘"나 "자차로 다시 짜줘"라고 하면 함께 넣을 수 있어요.'
+        )
+    if others and result["feasible"]:
+        adjustments.append(
+            f"담아 둔 곳 중 {', '.join(others)}은(는) 거리나 시간이 맞지 않아 이번 일정에서 뺐어요. "
+            f'꼭 가고 싶으면 "{others[0]}은 꼭 넣어줘"처럼 말해 주세요.'
         )
     if any(leg.get("estimated") for day in result["days"] for leg in day.get("legs", [])):
         adjustments.append(

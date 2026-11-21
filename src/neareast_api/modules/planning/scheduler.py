@@ -368,6 +368,9 @@ def trimToFit(spots, origin, destination, startsAt, endsAt, transportMode, walki
             if tooFar and not spot[1].get("required"):
                 kept.remove(spot)
                 setAside.append(spot)
+                # Why it was given up decides what the traveller is told: another way to travel
+                # would bring this one back, more hours would not.
+                spot[1]["leftOutReason"] = "too_far_to_walk"
     available = (endsAt - startsAt).total_seconds()
     while trimCost(kept, origin, destination, transportMode) > available:
         dearest = dearestOptional(kept, origin, destination, transportMode)
@@ -435,13 +438,19 @@ def buildSchedule(intent, candidateMap, routes):
             # Real routes were slower than the guess: one more wish is given up and the day retried.
             selected.remove(dearest)
             setAside.append(dearest)
+            if conditions.transportMode == "walk" and "walking_limit_exceeded" in result["reasons"]:
+                dearest[1]["leftOutReason"] = "too_far_to_walk"
         days.append(
             {
                 "dayIndex": dayIndex,
                 "date": travelDate.isoformat(),
                 **result,
                 "leftOut": [
-                    {"placeId": candidate["placeId"], "name": candidate["name"]}
+                    {
+                        "placeId": candidate["placeId"],
+                        "name": candidate["name"],
+                        "reason": candidate.get("leftOutReason", "no_time"),
+                    }
                     for _spot, candidate in setAside
                 ],
             }
